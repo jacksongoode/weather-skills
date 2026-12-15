@@ -812,15 +812,12 @@ def indicator(
                 )
         parts = [ds[label].values.astype(str) for label in by]
         keys = np.array(["|".join(p) if all(p) else "" for p in zip(*parts, strict=True)])
-        # A group cut short at the start has late running totals; one cut short at the end
-        # changes only rules that need the whole group's total. Those are left out, never guessed.
-        whole = any(c.agg in ("running-share", "group-sum") for c in spec.clauses)
-        edges = sorted(({keys[0], keys[-1]} if whole else {keys[0]}) - {""})
+        # A group at either end of the input may be cut short: it is left out, never guessed.
+        edges = sorted({keys[0], keys[-1]} - {""})
         if edges:
             keys = np.where(np.isin(keys, edges), "", keys)
-            where = "start or end" if whole else "start"
             print(
-                f"indicator: group(s) {', '.join(edges)} touch the {where} of the input "
+                f"indicator: group(s) {', '.join(edges)} touch the start or end of the input "
                 "and may be cut short, so they are NaN; extend the input past them to keep them.",
                 file=sys.stderr,
             )
