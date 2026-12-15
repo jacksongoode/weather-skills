@@ -128,4 +128,12 @@ An event window can start before the init: `blend-obs --days N-1` puts the obser
 | Early-season accumulation | `label-group --time year` (or seasons) on daily totals, then `indicator "precip running-sum >= 100mm" --first-within 1d --by year` | 30 days, `--align right` | `--metric mae --filter` |
 | Rain days, ±2-day margin | none: obs `indicator "precip > 3mm/day"` is the obs; the forecast's `indicator "precip > 3mm/day" --time-dim step`, rolled with `--window '5 day' --align center --method max`, is the forecast | — | `--metric pod --threshold 1` (for `far`, roll the obs instead) |
 
+Rain during in-season dry spells (sheerwater's `in_season_dry_spell`), on daily obs totals in mm labelled `label-group --time year`: three `--filter` masks.
+1. Season days: `indicator --by year --rule "precip running-share >= 0.1 and precip running-share <= 0.4 and precip group-sum >= 150mm"`.
+2. Pre-season (`PRE`): `aggregate-temporal --window '45 day' --align left --method max` on step 1.
+3. Rain inside the pre-season: `edit-coords --rename indicator=pre_season` on `PRE`, `merge` it with the obs, then `indicator --rule "pre_season >= 1 and precip > 4mm"`.
+4. The 45 days after such rain (`FIRST`): `aggregate-temporal --window '45 day' --align right --method max` on step 3.
+5. Drying spell (`DRY`): `indicator "precip < 1.5mm/day"` on the obs' 10-day right-aligned windows.
+6. `verify --metric fcst --filter PRE --filter FIRST --filter DRY` on 10-day right-aligned windows (forecast: `blend-obs --days 9` first).
+
 For seasons as a share of their own rain, use `running-share` (`>= 0.15`) in place of `running-sum`; `group-sum >= 150mm` in the same rule leaves out dry seasons. `indicator --min-coverage` keeps seasons with a few missing days, their sums estimated.
