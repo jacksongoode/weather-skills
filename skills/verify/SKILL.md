@@ -136,4 +136,14 @@ Rain during in-season dry spells (sheerwater's `in_season_dry_spell`), on daily 
 5. Drying spell (`DRY`): `indicator "precip < 1.5mm/day"` on the obs' 10-day right-aligned windows.
 6. `verify --metric fcst --filter PRE --filter FIRST --filter DRY` on 10-day right-aligned windows (forecast: `blend-obs --days 9` first).
 
+Onset in seasons that only some cells have (two rainy seasons in one area, one in another): label the same seasons everywhere, then mask out the cells a season does not reach.
+1. Onset per season (`ONSET_S`): on the obs' 3-day right-aligned windows, `label-group --time S --time year` for one season `S`, then `indicator --rule "precip >= 6.667mm/day" --first-within 1d --by month_group --by year`. Days outside `S` stay NaN.
+2. Cells with season `S` (`CELLS_S`), either:
+   - from a boundary: any `indicator` output with no time axis (`precip >= 0mm` on a climatology), then `clip-region --geojson AREA --keep-outside`; or
+   - from the climate: `label-group --time MAM,JAS,OND --time year` on a long record of daily totals, `summarize-dim --by month_group --by year --method sum`, then `--dim year --method mean`, `select --dim month_group --value JAS`, and `indicator "precip < 100mm"` (a dry gap before OND marks OND as its own season).
+3. One season: `verify --filter ONSET_S --filter CELLS_S`. A mask without a time axis holds for every date and lead.
+4. All seasons in one score: `clip-region --geojson AREA --keep-outside` on each `ONSET_S`, then `--filter-any` each clipped mask; NaN counts as no.
+
+Forecast windows match the obs: `blend-obs --days 2`, then `aggregate-temporal --time-dim step --window '3 day' --align right`.
+
 For seasons as a share of their own rain, use `running-share` (`>= 0.15`) in place of `running-sum`; `group-sum >= 150mm` in the same rule leaves out dry seasons. `indicator --min-coverage` keeps seasons with a few missing days, their sums estimated.
