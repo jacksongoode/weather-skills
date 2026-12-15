@@ -1,6 +1,6 @@
 ---
 name: verify
-description: "Verify any dataset against a reference (a forecast against observations, or one product against another) for every lead, optionally only on dates or cells a mask selects, pooled into one score, or kept per lead, cell, region or season, with metrics such as RMSE, correlation, ACC, POD, FAR, CSI, balanced error rate, ETS, Heidke, BSS, RPSS, spread/skill, reliability and ROC. Use for forecast skill scores, skill maps, per-region or per-season scores, and event verification."
+description: "Verify any dataset against a reference (a forecast against observations, or one product against another) for every lead, optionally only on dates or cells a mask selects, pooled into one score, or kept per lead, cell, region or season, with metrics such as RMSE, correlation, ACC, POD, FAR, CSI, balanced error rate, ETS, Heidke, BSS, RPSS, spread/skill, reliability and ROC, event hits within a time margin, and errors of event dates (such as rainy-season onset) in days. Use for forecast skill scores, skill maps, per-region or per-season scores, event verification, and onset or other event-date verification."
 license: MIT
 compatibility: Requires Python 3.12 and uv.
 allowed-tools: Bash(uv run ${CLAUDE_SKILL_DIR}/scripts/verify.py *)
@@ -42,7 +42,7 @@ Each metric needs these inputs:
 | `mae`, `bias`, `mse`, `rmse`, `mape`, `smape`, `pearson`, `fcst`, `obs` | |
 | `crps`, `crps_fair` | ensemble (≥ 2 members for `crps_fair`); without members `crps` is `mae` |
 | `acc` | `--clim` |
-| `pod`, `far`, `pofd`, `csi`, `balanced_error_rate`, `frequency_bias`, `ets` | `--threshold` (optional `--member-fraction`) |
+| `pod`, `far`, `pofd`, `csi`, `balanced_error_rate`, `frequency_bias`, `ets` | `--threshold` (optional `--member-fraction`, `--margin`) |
 | `brier`, `bss`, `reliability`, `roc` | `--threshold` (optional `--probability`) |
 | `heidke` | `--bins` |
 | `spread` | ensemble, ≥ 2 members |
@@ -56,7 +56,8 @@ Each metric needs these inputs:
 - `--forecast`, `--obs` — the dataset to score and its reference: any two datasets (a forecast, a satellite product, stations). Bias is forecast − obs; events are counted on the obs.
 - `--variable`, `-v` — variable name in both inputs. Default: each input's first usable variable.
 - `--threshold` — event cutoff, a plain number in the forecast's units: an event is a value ≥ it (`10` on `mm day-1` data means 10 mm per day). Convert other cutoffs yourself first: 50 mm in 3 days on 3-day mean rates is `16.67`. Required by event metrics, refused otherwise.
-- `--member-fraction F` — contingency on an ensemble: forecast event when ≥ F of the members reach the threshold. Default: the ensemble mean reaches it.
+- `--member-fraction F` — contingency on an ensemble: forecast event when ≥ F of the members reach the threshold. Default: the ensemble mean reaches it. On dates: the share of members that must have a date (default 0.5).
+- `--margin DAYS` — contingency on daily data: a forecast event within `DAYS` days of an observed one counts as a hit (see Time margin). Default: the same day only.
 - `--probability` — the forecast is already the event probability (0–1, no members), e.g. `indicator --probability`. The obs must then be a 0/1 event indicator (`indicator` on the obs) with `--threshold 1`; obs in mm are refused. Default: the share of members ≥ threshold (0 or 1 without members).
 - `--clim CLIM.zarr` — climatology on obs dates (`clim-fetch`, `climatology`), for `acc`.
 - `--bins E1 E2 ...` — category edges for `heidke`; category k holds values from edge k−1 up to edge k. A value on an edge is in the upper category, here, in `rps` and for `--threshold`.
@@ -112,6 +113,18 @@ The metrics are computed from per-sample statistics, pooled by their mean over e
 | Ranked probability | `rps`, `rps_clim` | `rps`, `rpss` | quintile forecast, or members + `--fc-edges` / `--obs-edges` |
 
 The probability, reliability and ROC statistics use the forecast event probability: the share of members ≥ `--threshold`, or the forecast itself with `--probability`.
+
+### Time margin
+`--margin DAYS` scores daily events with some slack in their timing, by fuzzy detection (Parasuraman et al. 2000): each event is spread over the days within `DAYS` either side. A hit is an observed event day with a forecast event within the margin; a miss, one without; a false alarm, a forecast event day with no observed event within the margin; a correct negative, a day with no forecast event and no observed event within the margin. The forecast is spread along its daily leads, the obs along its own daily record, so a forecast event at the last lead is not a false alarm when the obs has one just past it. `--margin 0` gives the plain counts.
+
+```bash
+uv run ${CLAUDE_SKILL_DIR}/scripts/verify.py --forecast fc_daily.zarr --obs imerg_daily.zarr \
+  --metric pod --metric far --threshold 10 --margin 2 --keep latitude --keep longitude -o heavy_rain.zarr
+```
+Writes, for each cell, how many 10 mm days the forecast caught within 2 days, and how many of its 10 mm days had one within 2 days.
+
+### Event dates
+A date-valued variable is scored in days: the error metrics (`mae`, `bias`, `rmse`, `crps`) give how many days early or late a forecast date is. The forecast holds one date per init (and member), as a date or as a lead from the init, e.g. `indicator --detect first --time-dim step`; the obs holds one date per cell with no time dim, e.g. `indicator --detect first`. Name the date variable with `-v` (`indicator_time`) so both sides read dates. An obs date on or before the init is not scored, since a forecast from that init cannot predict it; an obs with no date (NaT) is not scored. On an ensemble, members with no date are skipped, and the forecast is scored while at least `--member-fraction` of its members (default 0.5) have one: `mae` and `bias` use the mean date of those members, `crps` their spread.
 
 ### Event filters
 Score only dates an obs condition holds, e.g. 30-day rain totals during droughts: run `indicator` on the obs as daily totals in mm (`--rule "precip sum 30d < 50mm"`) for the mask, put both inputs on 30-day totals (`aggregate-temporal --period '30 day'`, then `convert-to-totals`), then `--metric mae --filter drought.zarr`. Several `--filter` masks must all hold. For locally extreme days, take the q90 from `climatology --quantiles 0.9`, `difference` the obs minus it, and mask with `indicator --rule "precip >= 0mm/day"` (the threshold in the difference's units).
