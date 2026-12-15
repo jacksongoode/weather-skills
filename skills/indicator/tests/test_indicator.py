@@ -858,12 +858,47 @@ def test_running_sum_first_crossing_per_group(tmp_path, indicator_fn):
     )
     cell = _cell(out)
     year = cell.sel(time="2025")
-    # 1 mm a day reaches 100 mm on 10 Apr; 0 before, NaN after. Edge years 2024/2026 are NaN.
+    # 1 mm a day reaches 100 mm on 10 Apr; 0 before, NaN after. 2024, cut short at the start, is
+    # NaN; 2026, cut short at the end, is kept: 1 mm so far has not reached 100 mm.
     assert float(year.sel(time="2025-04-10")) == 1.0
     assert (year.sel(time=slice("2025-01-01", "2025-04-09")) == 0).all()
     assert year.sel(time=slice("2025-04-11", None)).isnull().all()
     assert cell.sel(time="2024-12-31").isnull().all()
-    assert cell.sel(time="2026-01-01").isnull().all()
+    assert (cell.sel(time="2026-01-01") == 0).all()
+
+
+def test_season_cut_at_end_kept_only_without_whole_totals(tmp_path, indicator_fn):
+    # 1 mm a day from 31 Dec 2024 to 20 Apr 2025: 2025 is whole at the start, cut short at the end.
+    ds = _daily(111, fill=1.0, start="2024-12-31")
+    ds = ds.assign_coords(year=("time", ds["time"].dt.year.values))
+    path = write_zarr(ds, tmp_path / "in.zarr")
+    sums, shares = tmp_path / "sums.zarr", tmp_path / "shares.zarr"
+    run_skill(
+        indicator_fn,
+        "-i",
+        str(path),
+        "-o",
+        str(sums),
+        "--rule",
+        "precip running-sum >= 100mm",
+        "--by",
+        "year",
+    )
+    run_skill(
+        indicator_fn,
+        "-i",
+        str(path),
+        "-o",
+        str(shares),
+        "--rule",
+        "precip running-share >= 0.5",
+        "--by",
+        "year",
+    )
+    # The running sum is known on every date present; the share needs the whole year's total.
+    assert float(_cell(sums).sel(time="2025-04-10")) == 1.0
+    assert float(_cell(sums).sel(time="2025-04-09")) == 0.0
+    assert _cell(shares).isnull().all()
 
 
 def test_running_share_and_group_sum(tmp_path, indicator_fn):
