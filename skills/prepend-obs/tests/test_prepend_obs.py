@@ -1,4 +1,4 @@
-"""Correctness tests for blend-obs."""
+"""Correctness tests for prepend-obs."""
 
 import numpy as np
 import pytest
@@ -7,8 +7,8 @@ from conftest import load_skill, make_forecast, make_gridded, make_point_obs, ru
 
 
 @pytest.fixture(scope="module")
-def blend_obs():
-    return load_skill("blend-obs", "blend_obs").blend_obs
+def prepend_obs():
+    return load_skill("prepend-obs", "prepend_obs").prepend_obs
 
 
 def _inputs(tmp_path, members=None, obs_start="2026-01-01"):
@@ -26,10 +26,10 @@ def _inputs(tmp_path, members=None, obs_start="2026-01-01"):
     return write_zarr(fc, tmp_path / "fc.zarr"), write_zarr(obs, tmp_path / "obs.zarr")
 
 
-def test_negative_leads_hold_obs_before_init(tmp_path, blend_obs):
+def test_negative_leads_hold_obs_before_init(tmp_path, prepend_obs):
     fc, obs = _inputs(tmp_path, members=2)
     out = tmp_path / "out.zarr"
-    run_skill(blend_obs, "--forecast", str(fc), "--obs", str(obs), "--days", "3", "-o", str(out))
+    run_skill(prepend_obs, "--forecast", str(fc), "--obs", str(obs), "--days", "3", "-o", str(out))
     ds = xr.open_zarr(out)
     leads = ds["step"].values.astype("timedelta64[D]").astype(int)
     assert list(leads) == [-3, -2, -1, 0, 1, 2]
@@ -39,19 +39,19 @@ def test_negative_leads_hold_obs_before_init(tmp_path, blend_obs):
     np.testing.assert_allclose(first.values[:, 3:], 100.0)
     second = ds["precip"].isel(time=1, number=0, latitude=0, longitude=0)
     np.testing.assert_allclose(second.values[:3], [3, 4, 5])
-    assert ds["precip"].attrs["blended_obs_days"] == 3
+    assert ds["precip"].attrs["prepended_obs_days"] == 3
 
 
-def test_dates_before_obs_record_stay_nan(tmp_path, blend_obs):
+def test_dates_before_obs_record_stay_nan(tmp_path, prepend_obs):
     fc, obs = _inputs(tmp_path, obs_start="2026-01-03")
     out = tmp_path / "out.zarr"
-    run_skill(blend_obs, "--forecast", str(fc), "--obs", str(obs), "--days", "3", "-o", str(out))
+    run_skill(prepend_obs, "--forecast", str(fc), "--obs", str(obs), "--days", "3", "-o", str(out))
     lead = xr.open_zarr(out)["precip"].isel(time=0, latitude=0, longitude=0).values
     assert np.isnan(lead[0])
     np.testing.assert_allclose(lead[1:3], [3, 4])
 
 
-def test_obs_converted_to_forecast_units(tmp_path, blend_obs):
+def test_obs_converted_to_forecast_units(tmp_path, prepend_obs):
     fc, obs = _inputs(tmp_path)
     ds = xr.open_zarr(obs).load()
     ds["precip"] = ds["precip"] / 1000.0
@@ -59,7 +59,7 @@ def test_obs_converted_to_forecast_units(tmp_path, blend_obs):
     write_zarr(ds, tmp_path / "obs_m.zarr")
     out = tmp_path / "out.zarr"
     run_skill(
-        blend_obs,
+        prepend_obs,
         "--forecast",
         str(fc),
         "--obs",
@@ -73,13 +73,13 @@ def test_obs_converted_to_forecast_units(tmp_path, blend_obs):
     np.testing.assert_allclose(lead[0], 4.0)
 
 
-def test_grid_mismatch_refused(tmp_path, blend_obs):
+def test_grid_mismatch_refused(tmp_path, prepend_obs):
     fc, _ = _inputs(tmp_path)
     obs = make_gridded(n_time=10, lats=(1.5, 2.5), lons=(10.0, 11.0))
     write_zarr(obs, tmp_path / "shifted.zarr")
     with pytest.raises(SystemExit) as exc:
         run_skill(
-            blend_obs,
+            prepend_obs,
             "--forecast",
             str(fc),
             "--obs",
@@ -105,14 +105,14 @@ def _station_forecast(ids):
     return fc
 
 
-def test_stations_pair_by_id(tmp_path, blend_obs):
+def test_stations_pair_by_id(tmp_path, prepend_obs):
     obs = make_point_obs(n_time=10, n_points=2)
     obs["precip"][:] = obs["time"].dt.day.values[None, :]
     write_zarr(obs, tmp_path / "obs.zarr")
     write_zarr(_station_forecast(["S0", "S1"]), tmp_path / "fc.zarr")
     out = tmp_path / "out.zarr"
     run_skill(
-        blend_obs,
+        prepend_obs,
         "--forecast",
         str(tmp_path / "fc.zarr"),
         "--obs",
@@ -127,7 +127,7 @@ def test_stations_pair_by_id(tmp_path, blend_obs):
 
 
 @pytest.mark.parametrize("problem", ["station_order", "repeated_date", "totals_vs_rates"])
-def test_mismatched_obs_refused(tmp_path, blend_obs, problem):
+def test_mismatched_obs_refused(tmp_path, prepend_obs, problem):
     obs = make_point_obs(n_time=10, n_points=2)
     fc = _station_forecast(["S0", "S1"])
     if problem == "station_order":
@@ -140,7 +140,7 @@ def test_mismatched_obs_refused(tmp_path, blend_obs, problem):
     write_zarr(fc, tmp_path / "fc.zarr")
     with pytest.raises(SystemExit) as exc:
         run_skill(
-            blend_obs,
+            prepend_obs,
             "--forecast",
             str(tmp_path / "fc.zarr"),
             "--obs",

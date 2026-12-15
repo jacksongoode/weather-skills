@@ -23,7 +23,7 @@ _SKILL_VERSION = "0.0.1"
 
 
 @weather_skill(
-    name="blend-obs",
+    name="prepend-obs",
     version=_SKILL_VERSION,
 )
 @weather_skill.argument("--forecast", type=Dataset("any"), required=True)
@@ -35,7 +35,7 @@ _SKILL_VERSION = "0.0.1"
     help="Observed days to put before the first lead (a window of N days needs N-1).",
 )
 @weather_skill.argument("--variable", "-v", help="Variable in both inputs (default: the first).")
-def blend_obs(forecast, obs, days, variable, **kwargs):
+def prepend_obs(forecast, obs, days, variable, **kwargs):
     """Put observed days before each forecast init as negative leads, so windows can start before the init."""
     import numpy as np
     import pandas as pd
@@ -130,7 +130,7 @@ def blend_obs(forecast, obs, days, variable, **kwargs):
     missing = int((pos < 0).sum())
     if missing:
         print(
-            f"blend-obs: {missing} of {pos.size} (init, lead) dates are outside the obs "
+            f"prepend-obs: {missing} of {pos.size} (init, lead) dates are outside the obs "
             "record and stay NaN",
             file=sys.stderr,
         )
@@ -144,17 +144,17 @@ def blend_obs(forecast, obs, days, variable, **kwargs):
     if coverage is not None:
         out = out.assign_coords({AGGREGATION_COVERAGE_COORD: ("step", coverage)})
     out.attrs = dict(fc.attrs)
-    out.attrs["blended_obs_days"] = days
+    out.attrs["prepended_obs_days"] = days
     out.name = name
     result = out.to_dataset()
     result["step"].attrs = dict(forecast["step"].attrs)
     result["time"].attrs = dict(forecast["time"].attrs)
     print(
-        f"blend-obs: {name!r} leads {leads[0].astype('timedelta64[D]')} to "
+        f"prepend-obs: {name!r} leads {leads[0].astype('timedelta64[D]')} to "
         f"{leads[-1].astype('timedelta64[D]')} from obs, then the forecast",
     )
     return result
 
 
 if __name__ == "__main__":
-    blend_obs()
+    prepend_obs()

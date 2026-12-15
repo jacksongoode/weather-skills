@@ -1,22 +1,22 @@
 ---
-name: blend-obs
+name: prepend-obs
 description: "Put the observed days before each forecast init onto the forecast as negative leads (-N to -1 day), copied to every ensemble member, so a rolling window on the step axis can start before the init: a 16-day event that began 10 days before the init is lead -10 of a 16-day window. Use before aggregate-temporal --window on a forecast when scoring events, dry spells or accumulations that run across the init."
 license: MIT
 compatibility: Requires Python 3.12 and uv.
-allowed-tools: Bash(uv run ${CLAUDE_SKILL_DIR}/scripts/blend_obs.py *)
+allowed-tools: Bash(uv run ${CLAUDE_SKILL_DIR}/scripts/prepend_obs.py *)
 metadata:
   version: "0.0.1"
   catalog-group: transforms
 ---
 
-# blend-obs
+# prepend-obs
 
 Prepends `--days` observed days to every forecast init as leads -N … -1 day. Lead -k holds the obs on init − k days, the same for every member. The forecast leads are unchanged.
 
 ## Usage
 
 ```bash
-uv run ${CLAUDE_SKILL_DIR}/scripts/blend_obs.py --forecast FC.zarr --obs OBS.zarr --days N [-v NAME] -o OUT.zarr
+uv run ${CLAUDE_SKILL_DIR}/scripts/prepend_obs.py --forecast FC.zarr --obs OBS.zarr --days N [-v NAME] -o OUT.zarr
 ```
 
 ### Arguments
@@ -27,7 +27,7 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/blend_obs.py --forecast FC.zarr --obs OBS.zar
 - `--output`, `-o` — output Zarr.
 
 ### Output
-- The variable on the forecast's dims, with `step` running from −N days. Attr `blended_obs_days` is N.
+- The variable on the forecast's dims, with `step` running from −N days. Attr `prepended_obs_days` is N.
 - Obs dates outside the obs record stay NaN; a window covering one is incomplete, so `verify` leaves it out.
 
 ### Notes
@@ -37,6 +37,6 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/blend_obs.py --forecast FC.zarr --obs OBS.zar
 
 ### Example
 ```bash
-uv run ${CLAUDE_SKILL_DIR}/scripts/blend_obs.py --forecast ecmwf_daily.zarr --obs chirps_daily.zarr --days 15 -o ecmwf_blended.zarr
+uv run ${CLAUDE_SKILL_DIR}/scripts/prepend_obs.py --forecast ecmwf_daily.zarr --obs chirps_daily.zarr --days 15 -o ecmwf_prepended.zarr
 ```
 Puts the 15 observed days before each ECMWF init in front of its leads. `aggregate-temporal --time-dim step --window '16 day' --align left` on the output then gives 16-day windows starting at leads −15 and later: lead −10 is 10 observed days plus the first 6 forecast days.

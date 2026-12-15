@@ -29,7 +29,7 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/densify.py -i FC.zarr -o DENSE.zarr
 - Step-wise coords such as `step_bounds` are dropped.
 
 ### Notes
-- Densify after daily aggregation on `step` and before `blend-obs` and rolling windows, so each daily init gets its own observed lookback.
+- Densify after daily aggregation on `step` and before `prepend-obs` and rolling windows, so each daily init gets its own observed lookback.
 - Densified inits repeat values of real runs: pooled scores weigh each run by the days it was the latest, and samples are not independent.
 
 ### Example

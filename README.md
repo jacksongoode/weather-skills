@@ -45,7 +45,7 @@ format so the output of one skill feeds the next. The skills live in these repos
 | `regularize-time` | Put overlapping or irregular `time`/`step` samples (e.g. one weekly mean per init) on a regular `--period` grid (`1 day`, `15 minute`): each cell is the mean of the samples covering it, with `aggregation_coverage` per cell; run before aggregate-temporal when samples overlap |
 | `step-to-time` | Realize a forecast's `step` lead-time axis as wall-clock valid times (`time = init + step`) so it can be compared against time-based observations — one init, or many inits at one selected lead |
 | `densify` | Give a forecast archive an init on every day: a day with no run takes the latest earlier run's leads for the same valid dates (`source_init` says which run) |
-| `blend-obs` | Put the observed days before each init onto a forecast as negative leads (−N … −1 day), so rolling windows can start before the init |
+| `prepend-obs` | Put the observed days before each init onto a forecast as negative leads (−N … −1 day), so rolling windows can start before the init |
 | `select` | Pick entries along one dim by position or coordinate value; a single pick collapses the dim (e.g. one forecast week from each model before `concat`) |
 | `convert-calendar` | Convert the time axis to another CF calendar (`standard`, `noleap`, `360_day`, …) so two datasets share one calendar before comparing |
 | `unit-convert` | Convert a variable to target `--to-units` (e.g. precip flux `kg m-2 s-1` → depth rate `mm/day` via ÷ liquid-water density) |
