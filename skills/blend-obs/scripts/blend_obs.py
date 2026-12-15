@@ -39,7 +39,6 @@ def blend_obs(forecast, obs, days, variable, **kwargs):
     """Put observed days before each forecast init as negative leads, so windows can start before the init."""
     import numpy as np
     import pandas as pd
-    import pint
     import xarray as xr
 
     if days < 1:
@@ -87,12 +86,10 @@ def blend_obs(forecast, obs, days, variable, **kwargs):
             continue
         if d not in fc.dims:
             raise UsageError(f"--obs has dim {d!r} the forecast lacks; select or drop it first")
-        if not np.array_equal(
-            np.asarray(fc[d].values), np.asarray(truth[d].values)
-        ) and not np.allclose(
-            np.asarray(fc[d].values, dtype=float),
-            np.asarray(truth[d].values, dtype=float),
-            atol=1e-6,
+        a, b = np.asarray(fc[d].values), np.asarray(truth[d].values)
+        numeric = a.dtype.kind in "fiu" and b.dtype.kind in "fiu"
+        if a.shape != b.shape or not (
+            np.allclose(a, b, atol=1e-6) if numeric else np.array_equal(a, b)
         ):
             raise UsageError(
                 f"--obs {d} labels differ from the forecast's; put the obs on the forecast "
@@ -104,14 +101,14 @@ def blend_obs(forecast, obs, days, variable, **kwargs):
     if (units is None) != (truth.pint.units is None):
         raise UsageError("--forecast and --obs must both carry units (or neither)")
     if units is not None:
-        try:
-            truth = truth.pint.to(units)
-        except pint.DimensionalityError:
+        if truth.pint.units.dimensionality != units.dimensionality:
             raise UsageError(
                 f"--obs ({truth.pint.units:~}) cannot be converted to the forecast's units "
                 f"({units:~}); compare rates with rates or totals with totals"
-            ) from None
-        truth = truth.pint.dequantify()
+            )
+        truth = truth.pint.to(units).pint.dequantify()
+    if not truth.get_index("time").is_unique:
+        raise UsageError("--obs has repeated dates; keep one value per date first")
 
     # Lead -k pairs with the obs on init - k days; a date outside the obs record stays NaN.
     leads = steps[0] - one_day * np.arange(days, 0, -1)

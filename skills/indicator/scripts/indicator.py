@@ -489,7 +489,9 @@ def _evaluate_clause(
             f"a plain comparison such as '{da.name} >= 0.5', which holds for every {dim}."
         )
     if clause.agg in _GROUP_AGGS:
-        value = _group_value(da, clause.agg, dim, groups, min_coverage)
+        value = _per_group(
+            da, dim, groups, lambda x, d: _group_value(x, d, clause.agg, min_coverage)
+        )
         compared = _OPS[clause.op](value, clause.threshold)
         core = xr.where(value.isnull(), np.nan, compared.astype("float32"))
     else:
@@ -532,31 +534,21 @@ def _core_mask(da: xr.DataArray, clause, dim: str, window: int) -> xr.DataArray:
     raise UsageError(f"unsupported agg {agg!r}")
 
 
-def _group_value(da: xr.DataArray, agg: str, dim: str, groups, min_coverage: float):
-    """Running sum, running share of the group total, or group total, on every date of its group.
+def _group_value(x: xr.DataArray, dim: str, agg: str, min_coverage: float) -> xr.DataArray:
+    """Running sum, running share of the total, or the total, along ``dim`` of one group.
 
-    A group (per cell) with fewer than ``min_coverage`` of its dates valid is NaN; above it,
-    missing dates count as nothing, so the sums are estimates. Dates in no group are NaN.
+    NaN if fewer than ``min_coverage`` of the dates are valid; above it, missing dates count
+    as nothing, so the sums are estimates.
     """
-    if groups is None:
-        groups = xr.DataArray(np.full(da.sizes[dim], "all"), dims=dim)
-    keyed = da.assign_coords(_group=(dim, groups.values))
-
-    def one_group(x):
-        coverage = x.notnull().mean(dim)
-        running = x.fillna(0).cumsum(dim)
-        total = x.sum(dim)
-        if agg == "running-sum":
-            value = running
-        elif agg == "running-share":
-            value = running / total.where(total > 0)
-        else:
-            value = xr.zeros_like(x.fillna(0)) + total
-        return value.where(coverage >= min_coverage - 1e-9)
-
-    out = keyed.groupby("_group").map(one_group)
-    out = out.where(out["_group"] != "").drop_vars("_group")
-    return out.transpose(*da.dims)
+    running = x.fillna(0).cumsum(dim)
+    total = x.sum(dim)
+    if agg == "running-sum":
+        value = running
+    elif agg == "running-share":
+        value = running / total.where(total > 0)
+    else:
+        value = running * 0 + total
+    return value.where(x.notnull().mean(dim) >= min_coverage - 1e-9)
 
 
 def _per_group(field: xr.DataArray, dim: str, groups, fn) -> xr.DataArray:

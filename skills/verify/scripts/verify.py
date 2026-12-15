@@ -808,7 +808,9 @@ def verify(
         valid = valid & (field.notnull().all(extra) if extra else field.notnull())
     fields["n_valid"] = xr.ones_like(valid, dtype=float)
     if int(valid.sum()) == 0:
-        raise DataError("no sample has both a forecast and an observation (after any --filter).")
+        raise DataError(
+            "no sample has both a forecast and an observation (after any --filter or --filter-any)."
+        )
 
     # Group: pool every sample in each group, skipping filtered or missing ones. Sums are
     # taken over every dim not kept, then per --by label, and divided once, so a group's mean
