@@ -26,6 +26,8 @@ Each history value must be a JSON array. Each entry is an object with:
 
 Unknown keys are listed as notes and do not fail validation.
 
+A history can also be flat: every step once, oldest first, each with an `id`, and each input naming the step that made it as `node`. The lineage and the reproduction script read a flat history as its nested form, so both print the same either way; `json` prints the history as stored.
+
 ## Reproduction script
 
 - Each step's repo is cloned once per commit into `./_checkouts`, and the skill's script (`skills/<pack>/<skill>/scripts/`) runs with `uv run --script`. With no recorded repo it uses weather-skills-catalog; with no recorded commit it runs from `main`, which may have moved since. A commit that won't check out, or a skill with no script there, stops the script with an error.
