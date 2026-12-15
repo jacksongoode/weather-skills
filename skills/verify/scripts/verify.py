@@ -133,7 +133,7 @@ def _crps(p, fair):
 
 
 def _ensemble_variance(p):
-    m = p["fc"].sizes["number"]
+    m = p["fc"].notnull().sum("number")  # members with a value
     # Finite-ensemble correction (m + 1) / m (Fortin et al. 2014).
     return p["fc"].var("number", ddof=1) * (m + 1) / m
 
@@ -328,6 +328,8 @@ def _roc(g):
 Metric = namedtuple(
     "Metric", "statistics function names needs allows units", defaults=(set(), set(), None)
 )
+# Dates and durations, scored in days, take only these.
+_DATE_METRICS = ("bias", "mae", "mse", "rmse", "crps", "crps_fair", "spread")
 _EVENT = {"needs": {"--threshold"}, "allows": {"--member-fraction", "--margin"}}
 _PROBABILITY = {"needs": {"--threshold"}, "allows": {"--probability"}}
 _EDGES = {"allows": {"--fc-edges", "--obs-edges"}}
@@ -437,14 +439,6 @@ _METRICS = {
         **_EDGES,
     ),
 }
-
-
-def _within_days(da, margin, dim, role):
-    """The largest value within ``margin`` days either side, along a daily ``dim``."""
-    step = np.diff(da[dim].values) if dim in da.dims else None
-    if step is None or not (step == np.timedelta64(1, "D")).all():
-        raise UsageError(f"--margin needs {role} on a daily {dim} axis.")
-    return da.rolling({dim: 2 * margin + 1}, center=True, min_periods=1).max()
 
 
 def _at_valid_times(da, fc, role):
@@ -620,18 +614,36 @@ def verify(
                 "name one with -v NAME"
             )
     fc, truth = forecast[fc_name], obs[obs_name]
-    dates = fc.dtype.kind in "mM"
-    # Dates are scored as day counts. A lead becomes its date (init + lead), and an obs date on
-    # or before the init is left out: a forecast from that init cannot predict it.
+    # Dates and durations are scored in days. A forecast lead scored against obs dates becomes
+    # its date (init + lead), and an obs date on or before the init is left out: a forecast from
+    # that init cannot predict it.
     if fc.dtype.kind == "m" and truth.dtype.kind == "M" and "time" in fc.coords:
         fc = fc["time"] + fc
         truth = truth.where(truth > fc["time"])
-    fc, truth = (
-        ((da - np.datetime64("1970-01-01", "ns")) / np.timedelta64(1, "D")).pint.quantify("d")
-        if da.dtype.kind == "M"
-        else da
-        for da in (fc, truth)
-    )
+    kinds = fc.dtype.kind + truth.dtype.kind
+    dates = kinds in ("MM", "mm")
+    if not dates and set(kinds) & set("mM"):
+        raise UsageError(
+            f"forecast {fc_name!r} ({fc.dtype}) and obs {obs_name!r} ({truth.dtype}) must both "
+            "be dates (a forecast may give leads from its init), or both durations; name the "
+            "date variable of each with -v."
+        )
+    if dates:
+        epoch = np.datetime64("1970-01-01", "ns") if kinds == "MM" else np.timedelta64(0, "ns")
+        fc, truth = (
+            ((da - epoch) / np.timedelta64(1, "D")).pint.quantify("d") for da in (fc, truth)
+        )
+        other = [m for m in metrics if m not in _DATE_METRICS]
+        if other:
+            raise UsageError(
+                f"dates are scored in days with {', '.join(_DATE_METRICS)}; drop {', '.join(other)}."
+            )
+        unpaired = sorted(set(truth.dims) - set(fc.dims))
+        if unpaired:
+            raise UsageError(
+                f"--obs dates have dims {unpaired} the forecast lacks, so every forecast would be "
+                "scored against each; select the one that goes with the forecast first."
+            )
     members = "number" in fc.dims
     quintiles = "quintile" in fc.dims
 
@@ -724,12 +736,6 @@ def verify(
     if "number" in truth.dims:
         # A NaN member leaves the mean NaN (no mean over the members left).
         truth = truth.mean("number", skipna=False, keep_attrs=True)
-    if margin is not None:
-        # Rolled without units (pint refuses the rolling fill), then put back in truth's place.
-        rolled = _within_days(truth.pint.dequantify(), margin, "time", "--obs").values
-        u = truth.pint.units
-        soft_obs = truth.copy(data=rolled if u is None else ureg.Quantity(rolled, u))
-    truth = _at_valid_times(truth, fc, "--obs")
     units = fc_units = fc.pint.units
     if quintiles:
         # Category probabilities: the units belong to the quintile_threshold edges.
@@ -743,6 +749,15 @@ def verify(
             units = ureg.Unit("K")
         fc = fc.pint.to(units).pint.dequantify()
     truth = _to_units(truth, units, f"--obs {obs_name!r}")
+    if margin is not None:
+        # The obs's largest value within the margin, over its own daily record.
+        if (
+            "time" not in truth.dims
+            or (np.diff(truth["time"].values) != np.timedelta64(1, "D")).any()
+        ):
+            raise UsageError("--margin needs --obs on a daily time axis.")
+        soft_obs = truth.rolling(time=2 * margin + 1, center=True, min_periods=1).max()
+    truth = _at_valid_times(truth, fc, "--obs")
 
     # Side inputs: the climatology, rps edges and filter masks, each paired with the
     # forecast leads like the obs.
@@ -835,8 +850,11 @@ def verify(
             paired["fc_event"] = mean >= cutoff
         if margin is not None:
             axis = "step" if "step" in fc.dims else "time"
+            if (np.diff(fc[axis].values) != np.timedelta64(1, "D")).any():
+                raise UsageError(f"--margin needs --forecast on a daily {axis} axis.")
             fc_soft = paired["fc_event"].astype(float)
-            paired["fc_soft"] = _within_days(fc_soft, margin, axis, "--forecast")
+            window = {axis: 2 * margin + 1}
+            paired["fc_soft"] = fc_soft.rolling(window, center=True, min_periods=1).max()
             paired["obs_soft"] = (paired["obs_soft"] >= cutoff).astype(float)
     fields = {c: _STATISTICS[c](paired) for c in statistics}
 

@@ -646,6 +646,23 @@ def test_dates_are_scored_in_days(tmp_path, verify_fn):
     assert float(ds["mae"]) == pytest.approx(2)  # (1 + 3) / 2
     assert float(ds["bias"]) == pytest.approx(1)  # (-1 + 3) / 2
     assert ds["mae"].attrs["units"] == "d"
+    # Dates take only the error metrics, and obs dates must pair with each forecast.
+    _expect_exit(_score, tmp_path, verify_fn, fc, obs, "pod", extra=("--threshold", "20000"))
+    seasons = obs.expand_dims(year=[2025, 2026])
+    _expect_exit(_score, tmp_path, verify_fn, fc, seasons, "mae")
+    doy = obs.assign(onset=xr.full_like(obs["onset"], 66.0, dtype=float))
+    _expect_exit(_score, tmp_path, verify_fn, fc, doy, "mae")  # a day of year, not a date
+
+
+def test_durations_are_scored_in_days(tmp_path, verify_fn):
+    lon = {"longitude": [10.0, 11.0]}
+    spell = (np.array([[3, 8]]) * np.timedelta64(1, "D")).astype("timedelta64[ns]")
+    fc = xr.Dataset({"spell": xr.DataArray(spell, dims=("latitude", "longitude"))})
+    fc = fc.assign_coords(latitude=[1.0], **lon)
+    obs = fc.copy(deep=True)
+    obs["spell"] = obs["spell"] + np.timedelta64(2, "D")
+    ds = _score(tmp_path, verify_fn, fc, obs, "mae", "bias", keep=())
+    assert (float(ds["mae"]), float(ds["bias"])) == (2, -2)
 
 
 def test_dates_skip_members_without_one(tmp_path, verify_fn):
@@ -665,5 +682,7 @@ def test_dates_skip_members_without_one(tmp_path, verify_fn):
     assert float(ds["n_valid"]) == 1  # cell 2: only 1 of 3 members has a date
     assert float(ds["mae"]) == pytest.approx(1)  # mean of days 4 and 6 vs 6
     assert float(ds["crps"]) == pytest.approx(0.5)  # (2 + 0) / 2 - 0.5 * (2 + 2) / 4
+    ds = _score(tmp_path, verify_fn, fc, obs, "spread", keep=())
+    assert float(ds["spread"]) == pytest.approx(np.sqrt(2 * 3 / 2))  # var 2 of 2 members, 1 mse
     ds = _score(tmp_path, verify_fn, fc, obs, "mae", extra=("--member-fraction", "0.3"), keep=())
     assert float(ds["n_valid"]) == 2 and float(ds["mae"]) == pytest.approx(2)  # (1 + 3) / 2
