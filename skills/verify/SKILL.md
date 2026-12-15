@@ -122,10 +122,10 @@ An event window can start before the init: `blend-obs --days N-1` puts the obser
 
 | Score | Mask (on the obs, daily) | Window on both inputs | verify |
 |---|---|---|---|
-| Rain on big-rain days | `indicator "precip >= 15mm"` | 5 days, `--align center` | `--metric smape --filter` |
-| Rain during dry spells | `indicator "precip < 1.5mm/day"` on 5-day right-aligned means | 5 days, `--align right` | `--metric fcst --filter` |
-| Dry spells, two-sided | the obs mask, and the same rule on the blended forecast's windows (ensemble mean or `--probability` then `>= 0.5`) | 5 days, `--align right` | `--metric mae --filter-any OBS_MASK --filter-any FC_MASK` |
-| Early-season accumulation | `label-group --time year` (or seasons), then `indicator "precip running-sum >= 100mm" --first-within 1d --by year` on daily totals | 30 days, `--align right` | `--metric mae --filter` |
-| Rain days within ±2 days | `indicator "precip >= 3mm"` on obs and on the forecast members, each rolled with `--window '5 day' --align center --method max` | — | `--metric pod --threshold 1 --member-fraction 0.5` |
+| Rain on big-rain days | `indicator "precip > 15mm/day"` | 5 days, `--align center` | `--metric smape --filter` |
+| Rain during dry spells | `indicator "precip <= 1.5mm/day"` on the obs' 5-day windows | 5 days, `--align right` | `--metric fcst --filter` |
+| Dry spells, two-sided | the obs mask, and the same rule on the forecast's 5-day windows (`--time-dim step`; ensemble mean, or `--probability` then `>= 0.5`) | 5 days, `--align right` | `--metric fcst --filter-any OBS_MASK --filter-any FC_MASK` |
+| Early-season accumulation | `label-group --time year` (or seasons) on daily totals, then `indicator "precip running-sum >= 100mm" --first-within 1d --by year` | 30 days, `--align right` | `--metric mae --filter` |
+| Rain days, ±2-day margin | none: obs `indicator "precip > 3mm/day"` is the obs; the forecast's `indicator "precip > 3mm/day" --time-dim step`, rolled with `--window '5 day' --align center --method max`, is the forecast | — | `--metric pod --threshold 1` (for `far`, roll the obs instead) |
 
 For seasons as a share of their own rain, use `running-share` (`>= 0.15`) in place of `running-sum`; `group-sum >= 150mm` in the same rule leaves out dry seasons. `indicator --min-coverage` keeps seasons with a few missing days, their sums estimated.
