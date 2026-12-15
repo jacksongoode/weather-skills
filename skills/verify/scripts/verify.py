@@ -736,12 +736,12 @@ def verify(
                 raise UsageError(
                     f"{flag} #{i + 1} has a number dim; a mask applies to every member."
                 )
-            key = "filter" if flag == "--filter" else "anyfilter"
+            key = "filter" if flag == "--filter" else "filter_any"
             side.append((f"{key}{i}", m, f"{flag} #{i + 1}"))
     extras = {}
     for key, da, role in side:
         da = _at_valid_times(da, fc, role)
-        if key.startswith(("filter", "anyfilter")):
+        if key.startswith("filter"):
             da = da.pint.dequantify()
             # Missing mask values leave the sample out, as 0 does.
             extras[key] = da.fillna(0) != 0
@@ -778,7 +778,7 @@ def verify(
     valid = (fc.notnull().all(core) if core else fc.notnull()) & truth.notnull()
     hit = None  # --filter-any: at least one of those masks is 1
     for key, e in extras.items():
-        if key.startswith("anyfilter"):
+        if key.startswith("filter_any"):
             hit = e if hit is None else hit | e
         elif key.startswith("filter"):
             valid = valid & e
@@ -789,7 +789,7 @@ def verify(
 
     mean = fc.mean("number") if members else fc
     paired = {"fc": fc, "mean": mean, "truth": truth, "error": mean - truth, "bins": bins}
-    paired |= {k: v for k, v in extras.items() if not k.startswith(("filter", "anyfilter"))}
+    paired |= {k: v for k, v in extras.items() if not k.startswith("filter")}
     if cutoff is not None:
         paired["obs_event"] = (truth >= cutoff).astype(float)
         if probability:
