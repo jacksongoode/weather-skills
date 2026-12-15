@@ -645,3 +645,31 @@ def test_roc_counts_float32_probabilities_on_a_level(tmp_path, verify_fn):
     )  # fmt: skip
     assert float(ds["hit_rate"].sel(probability_threshold=0.7)) == 1
     assert float(ds["sample_fraction"].sel(probability_bin=0.75)) == 1
+
+
+@pytest.mark.parametrize("where", ["--obs", "--filter"])
+def test_repeated_dates_refused(tmp_path, verify_fn, where, capsys):
+    fc = make_forecast(name="precip", n_step=3)
+    fc["precip"].attrs["units"] = "mm day-1"
+    obs = make_gridded(n_time=5, lats=(1.0, 2.0), lons=(10.0, 11.0))
+    repeated = xr.concat([obs, obs.isel(time=[1])], dim="time")
+    write_zarr(fc, tmp_path / "fc.zarr")
+    write_zarr(obs, tmp_path / "obs.zarr")
+    write_zarr(repeated, tmp_path / "rep_obs.zarr")
+    write_zarr(repeated.rename(precip="indicator"), tmp_path / "rep_mask.zarr")
+    args = [
+        "--forecast",
+        str(tmp_path / "fc.zarr"),
+        "--metric",
+        "mae",
+        "-o",
+        str(tmp_path / "o.zarr"),
+    ]
+    if where == "--obs":
+        args += ["--obs", str(tmp_path / "rep_obs.zarr")]
+    else:
+        args += ["--obs", str(tmp_path / "obs.zarr"), "--filter", str(tmp_path / "rep_mask.zarr")]
+    with pytest.raises(SystemExit) as exc:
+        run_skill(verify_fn, *args)
+    assert exc.value.code == 2
+    assert "repeated dates" in capsys.readouterr().err

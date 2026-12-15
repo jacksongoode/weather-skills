@@ -439,6 +439,8 @@ def _at_valid_times(da, fc, role):
         raise UsageError(
             f"forecast has a step axis but no init time; cannot match {role} dates to leads."
         )
+    if not da.get_index("time").is_unique:
+        raise UsageError(f"{role} has repeated dates; keep one value per date first.")
     init, lead = fc["time"].values, fc["step"].values
     if init.dtype == object:
         # cftime dates (noleap, 360_day) add Python timedeltas, not timedelta64.
