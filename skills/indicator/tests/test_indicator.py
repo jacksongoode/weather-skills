@@ -830,3 +830,120 @@ def test_missing_variable_names_the_flag(tmp_path, indicator_fn, capsys):
             indicator_fn, "-i", str(src), "-o", str(tmp_path / "o.zarr"), "--rule", "tp >= 5mm"
         )
     assert "['precip']; name one with -v NAME" in capsys.readouterr().err
+
+
+def _yearly(tmp_path, gap=None):
+    """1 mm every day from 31 Dec 2024 to 1 Jan 2026, labelled by year."""
+    ds = _daily(367, fill=1.0, start="2024-12-31")
+    if gap is not None:
+        ds["precip"].loc[{"time": gap}] = np.nan
+    ds = ds.assign_coords(year=("time", ds["time"].dt.year.values))
+    return write_zarr(ds, tmp_path / "in.zarr")
+
+
+def test_running_sum_first_crossing_per_group(tmp_path, indicator_fn):
+    out = tmp_path / "out.zarr"
+    run_skill(
+        indicator_fn,
+        "-i",
+        str(_yearly(tmp_path)),
+        "-o",
+        str(out),
+        "--rule",
+        "precip running-sum >= 100mm",
+        "--by",
+        "year",
+        "--first-within",
+        "1d",
+    )
+    cell = _cell(out)
+    year = cell.sel(time="2025")
+    # 1 mm a day reaches 100 mm on 10 Apr; 0 before, NaN after. Edge years 2024/2026 are NaN.
+    assert float(year.sel(time="2025-04-10")) == 1.0
+    assert (year.sel(time=slice("2025-01-01", "2025-04-09")) == 0).all()
+    assert year.sel(time=slice("2025-04-11", None)).isnull().all()
+    assert cell.sel(time="2024-12-31").isnull().all()
+    assert cell.sel(time="2026-01-01").isnull().all()
+
+
+def test_running_share_and_group_sum(tmp_path, indicator_fn):
+    out = tmp_path / "out.zarr"
+    run_skill(
+        indicator_fn,
+        "-i",
+        str(_yearly(tmp_path)),
+        "-o",
+        str(out),
+        "--rule",
+        "precip running-share >= 0.5 and precip group-sum >= 300mm",
+        "--by",
+        "year",
+    )
+    year = _cell(out).sel(time="2025")
+    assert float(year.sel(time="2025-07-01")) == 0.0  # 182/365
+    assert float(year.sel(time="2025-07-02")) == 1.0  # 183/365
+
+
+def test_group_with_gap_needs_min_coverage(tmp_path, indicator_fn):
+    src = _yearly(tmp_path, gap="2025-03-01")
+    strict = tmp_path / "strict.zarr"
+    run_skill(
+        indicator_fn,
+        "-i",
+        str(src),
+        "-o",
+        str(strict),
+        "--rule",
+        "precip running-sum >= 100mm",
+        "--by",
+        "year",
+    )
+    assert _cell(strict).sel(time="2025").isnull().all()
+    loose = tmp_path / "loose.zarr"
+    run_skill(
+        indicator_fn,
+        "-i",
+        str(src),
+        "-o",
+        str(loose),
+        "--rule",
+        "precip running-sum >= 100mm",
+        "--by",
+        "year",
+        "--min-coverage",
+        "0.99",
+    )
+    year = _cell(loose).sel(time="2025")
+    # The missing day counts as nothing, so 100 mm comes a day later.
+    assert float(year.sel(time="2025-04-10")) == 0.0
+    assert float(year.sel(time="2025-04-11")) == 1.0
+
+
+def test_running_sum_without_by_is_whole_axis(tmp_path, indicator_fn):
+    out = tmp_path / "out.zarr"
+    run_skill(
+        indicator_fn,
+        "-i",
+        str(write_zarr(_daily(5, fill=2.0), tmp_path / "in.zarr")),
+        "-o",
+        str(out),
+        "--rule",
+        "precip running-sum >= 6mm",
+    )
+    np.testing.assert_array_equal(_cell(out).values, [0, 0, 1, 1, 1])
+
+
+def test_running_share_threshold_takes_no_units(tmp_path, indicator_fn):
+    with pytest.raises(SystemExit) as exc:
+        run_skill(
+            indicator_fn,
+            "-i",
+            str(_yearly(tmp_path)),
+            "-o",
+            str(tmp_path / "o.zarr"),
+            "--rule",
+            "precip running-share >= 15mm",
+            "--by",
+            "year",
+        )
+    assert exc.value.code == 2

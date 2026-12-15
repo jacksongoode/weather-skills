@@ -263,6 +263,47 @@ def test_obs_filter_follows_forecast_leads(tmp_path, verify_fn):
     assert mae.isel(step=0).notnull().all() and mae.isel(step=1).isnull().all()
 
 
+def test_filter_any_keeps_samples_either_mask_marks(tmp_path, verify_fn):
+    """An obs-side and a forecast-side mask OR together, then AND with --filter."""
+    fc = xr.concat(
+        [
+            make_forecast(n_step=3, name="precip", fill=3.0, init=d)
+            for d in ("2026-01-01", "2026-01-02")
+        ],
+        dim="time",
+    )
+    fc["precip"].attrs["units"] = "mm day-1"
+    obs = make_gridded(n_time=4, fill=1.0, lats=(1.0, 2.0), lons=(10.0, 11.0))
+    obs_mask = obs.rename(precip="indicator")
+    obs_mask["indicator"].attrs = {"units": "1"}
+    obs_mask["indicator"].values[:] = 0.0
+    obs_mask["indicator"].values[2] = 1.0  # obs event on 3 Jan
+    fc_mask = fc.rename(precip="indicator")
+    fc_mask["indicator"].attrs = {"units": "1"}
+    fc_mask["indicator"].values[:] = 0.0
+    fc_mask["indicator"].values[0, 0] = 1.0  # forecast event at init 1 Jan, lead 0
+    season = obs_mask.copy(deep=True)
+    season["indicator"].values[:] = 1.0
+    season["indicator"].values[0] = 0.0  # 1 Jan out of season
+    paths = [
+        str(write_zarr(m, tmp_path / f"{n}.zarr"))
+        for n, m in (("obs_m", obs_mask), ("fc_m", fc_mask), ("season", season))
+    ]
+    mae = _score(
+        tmp_path,
+        verify_fn,
+        fc,
+        obs,
+        "mae",
+        extra=("--filter-any", paths[0], "--filter-any", paths[1], "--filter", paths[2]),
+    )["mae"].isel(latitude=0, longitude=0)
+    # Valid 3 Jan (init 1 Jan lead 2, init 2 Jan lead 1) by the obs mask; the forecast
+    # event at valid 1 Jan is out of season.
+    kept = mae.notnull().values
+    np.testing.assert_array_equal(kept, [[False, False, True], [False, True, False]])
+    assert json.loads(mae.attrs["verify_config"])["filters_any"] == 2
+
+
 def test_acc_uses_clim(tmp_path, verify_fn):
     """Forecast anomaly +1, obs anomaly -1 from a climatology of 4: ACC -1."""
     fc, obs = make_gridded(n_time=1, fill=5.0), make_gridded(n_time=1, fill=3.0)

@@ -44,6 +44,8 @@ format so the output of one skill feeds the next. The skills live in these repos
 | `deaccumulate` | Convert a leftover cumulative-since-init forecast variable into per-step diffs along the `step` axis (fetchers already write rates) |
 | `regularize-time` | Put overlapping or irregular `time`/`step` samples (e.g. one weekly mean per init) on a regular `--period` grid (`1 day`, `15 minute`): each cell is the mean of the samples covering it, with `aggregation_coverage` per cell; run before aggregate-temporal when samples overlap |
 | `step-to-time` | Realize a forecast's `step` lead-time axis as wall-clock valid times (`time = init + step`) so it can be compared against time-based observations — one init, or many inits at one selected lead |
+| `densify` | Give a forecast archive an init on every day: a day with no run takes the latest earlier run's leads for the same valid dates (`source_init` says which run) |
+| `blend-obs` | Put the observed days before each init onto a forecast as negative leads (−N … −1 day), so rolling windows can start before the init |
 | `select` | Pick entries along one dim by position or coordinate value; a single pick collapses the dim (e.g. one forecast week from each model before `concat`) |
 | `convert-calendar` | Convert the time axis to another CF calendar (`standard`, `noleap`, `360_day`, …) so two datasets share one calendar before comparing |
 | `unit-convert` | Convert a variable to target `--to-units` (e.g. precip flux `kg m-2 s-1` → depth rate `mm/day` via ÷ liquid-water density) |
@@ -67,9 +69,9 @@ format so the output of one skill feeds the next. The skills live in these repos
 | `zonal-moisture-transport` | Eastward moisture flux `q·u`, default column-integrated to IVT (`viwve`, kg m-1 s-1). Compose after `dynamical-fetch` (46-day `pressure_level` group) with `q` and `u` |
 | `wind-speed-direction` | Wind speed (`hypot(u, v)`) and the directions the wind blows from and to (degrees clockwise from north) from a `--u` / `--v` component pair; calm cells (speed ≤ `--calm-speed`) get NaN direction |
 | `wind-rose-counts` | Count wind samples by direction sector (16 by default, north-centred) and speed class from `wind_speed` / `wind_from_direction`, as counts and percent frequencies with calms apart: the table behind a wind rose; `--keep station_id` for one per station, `--by hour_group` for one per label-group label |
-| `verify` | Forecast verification for every lead: pairs forecast and obs (optional `--filter` masks), pools the samples into one score or keeps dims (`--keep`) or `--by` labels, optionally `--lat-weighted`, and writes RMSE, correlation, ACC, POD/FAR/ETS, Heidke, BSS, RPSS, spread, reliability and ROC, with the sample count behind each value. |
+| `verify` | Forecast verification for every lead: pairs forecast and obs (optional `--filter` masks that must all hold, `--filter-any` masks of which one must), pools the samples into one score or keeps dims (`--keep`) or `--by` labels, optionally `--lat-weighted`, and writes RMSE, correlation, ACC, POD/FAR/ETS, Heidke, BSS, RPSS, spread, reliability and ROC, with the sample count behind each value. |
 | `correlate` | Pearson or Spearman correlation of two datasets along a dim (default `time`), cell by cell, with p-value and pair count — forecast–obs anomaly correlation, or a climate index against a grid |
-| `indicator` | Daily or weekly boolean indicator from one `--rule` (aliases `icpac-onset` / `chc-onset`, or clauses like `precip sum 8d >= 25mm`, thresholds in the data's units); optional `--probability`, `--detect first` / `any`, `--cumulative` |
+| `indicator` | Daily or weekly boolean indicator from one `--rule` (aliases `icpac-onset` / `chc-onset`, or clauses like `precip sum 8d >= 25mm`, thresholds in the data's units); optional `--probability`, `--detect first` / `any`, `--cumulative`; season running totals (`running-sum`, `running-share`, `group-sum`) restarting per `--by` label, with `--min-coverage` |
 
 ### Agent capabilities
 Capabilities the agent uses alongside pipelines; none of them produces a

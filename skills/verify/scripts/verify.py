@@ -532,6 +532,12 @@ def _to_units(da, units, role):
     help="0/1 mask (repeatable): only samples where every mask is 1 are kept.",
 )
 @weather_skill.argument(
+    "--filter-any",
+    type=Dataset("any"),
+    action="append",
+    help="0/1 mask (repeatable): only samples where at least one of these masks is 1 are kept.",
+)
+@weather_skill.argument(
     "--keep",
     action="append",
     help="Dim to keep (repeatable), e.g. step for one value per lead; every other dim is pooled.",
@@ -559,6 +565,7 @@ def verify(
     fc_edges,
     obs_edges,
     filter,
+    filter_any,
     keep,
     by,
     lat_weighted,
@@ -577,6 +584,7 @@ def verify(
         "--fc-edges": fc_edges,
         "--obs-edges": obs_edges,
         "--filter": filter,
+        "--filter-any": filter_any,
     }
     given = {flag for flag, value in flags.items() if value is not None}
     if forecast is None or obs is None:
@@ -602,7 +610,7 @@ def verify(
         for need in sorted(_METRICS[m].needs - have):
             what = "an ensemble forecast with at least 2 members" if need == "ensemble" else need
             raise UsageError(f"--metric {m} needs {what}.")
-    for flag in sorted(given - {"--forecast", "--obs", "--filter"}):
+    for flag in sorted(given - {"--forecast", "--obs", "--filter", "--filter-any"}):
         if not any(flag in _METRICS[m].needs | _METRICS[m].allows for m in metrics):
             raise UsageError(f"{flag} is not used by any of: {', '.join(metrics)}.")
     # Checks that depend on the data, not only on which flags are given.
@@ -719,15 +727,19 @@ def verify(
             )
         e = eds[name].sortby("quantile")
         side.append((key, e.drop_vars("quantile").rename(quantile="category_edge"), role))
-    for i, mds in enumerate(filter or ()):
-        m = mds[auto_variable(mds) or next(iter(mds.data_vars))]
-        if "number" in m.dims:
-            raise UsageError(f"--filter #{i + 1} has a number dim; a mask applies to every member.")
-        side.append((f"filter{i}", m, f"--filter #{i + 1}"))
+    for flag, masks in (("--filter", filter), ("--filter-any", filter_any)):
+        for i, mds in enumerate(masks or ()):
+            m = mds[auto_variable(mds) or next(iter(mds.data_vars))]
+            if "number" in m.dims:
+                raise UsageError(
+                    f"{flag} #{i + 1} has a number dim; a mask applies to every member."
+                )
+            key = "filter" if flag == "--filter" else "anyfilter"
+            side.append((f"{key}{i}", m, f"{flag} #{i + 1}"))
     extras = {}
     for key, da, role in side:
         da = _at_valid_times(da, fc, role)
-        if key.startswith("filter"):
+        if key.startswith(("filter", "anyfilter")):
             da = da.pint.dequantify()
             # Missing mask values leave the sample out, as 0 does.
             extras[key] = da.fillna(0) != 0
@@ -762,15 +774,20 @@ def verify(
     # A NaN member leaves the sample out, as it leaves the ensemble mean NaN.
     core = [d for d in ("number", "quintile") if d in fc.dims]
     valid = (fc.notnull().all(core) if core else fc.notnull()) & truth.notnull()
+    hit = None  # --filter-any: at least one of those masks is 1
     for key, e in extras.items():
-        if key.startswith("filter"):
+        if key.startswith("anyfilter"):
+            hit = e if hit is None else hit | e
+        elif key.startswith("filter"):
             valid = valid & e
         else:
             valid = valid & (e.notnull().all("category_edge") if "edges" in key else e.notnull())
+    if hit is not None:
+        valid = valid & hit
 
     mean = fc.mean("number") if members else fc
     paired = {"fc": fc, "mean": mean, "truth": truth, "error": mean - truth, "bins": bins}
-    paired |= {k: v for k, v in extras.items() if not k.startswith("filter")}
+    paired |= {k: v for k, v in extras.items() if not k.startswith(("filter", "anyfilter"))}
     if cutoff is not None:
         paired["obs_event"] = (truth >= cutoff).astype(float)
         if probability:
@@ -845,6 +862,7 @@ def verify(
         "bins": list(bins) if bins else None,
         "edges": fc_edges is not None,
         "filters": len(filter or ()),
+        "filters_any": len(filter_any or ()),
         "keep": list(keep or ()),
         "by": list(by or ()),
         "lat_weighted": bool(lat_weighted),

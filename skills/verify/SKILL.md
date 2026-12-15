@@ -17,7 +17,7 @@ Scores a forecast against obs. Name the metrics; every sample is pooled into one
 
 ```bash
 uv run ${CLAUDE_SKILL_DIR}/scripts/verify.py --forecast FC.zarr --obs OBS.zarr --metric NAME [--metric NAME ...] \
-  [--keep DIM ...] [--by LABEL ...] [--lat-weighted] [--threshold T] [--filter MASK.zarr ...] [inputs below] -o METRICS.zarr
+  [--keep DIM ...] [--by LABEL ...] [--lat-weighted] [--threshold T] [--filter MASK.zarr ...] [--filter-any MASK.zarr ...] [inputs below] -o METRICS.zarr
 ```
 
 ### Grouping
@@ -62,6 +62,7 @@ Each metric needs these inputs:
 - `--bins E1 E2 ...` — category edges for `heidke`; category k holds values from edge k−1 up to edge k. A value on an edge is in the upper category, here, in `rps` and for `--threshold`.
 - `--fc-edges`, `--obs-edges` — for `rps`/`rpss` on an ensemble: category edges with a `quantile` dim (`summarize-dim --method quantile -q 0.333 -q 0.667`), one from the forecast's own climate, one from the obs.
 - `--filter MASK.zarr` — repeatable 0/1 mask (an `indicator` output): only samples where every mask is 1 are scored. A mask on `time` follows the forecast leads like the obs; a mask with no time axis (land, a region) holds for every date and lead. Missing mask values leave the sample out. To apply the same mask outside `verify` (plots, quantiles, climatologies), use `mask --true-in`.
+- `--filter-any MASK.zarr` — repeatable 0/1 mask, paired like `--filter`: only samples where at least one `--filter-any` mask is 1 are scored (and every `--filter` mask). Use it for two-sided event scores: days the obs or the forecast had the event.
 - `--output`, `-o` — output Zarr.
 
 ### Output
@@ -115,3 +116,16 @@ The probability, reliability and ROC statistics use the forecast event probabili
 
 ### Event filters
 Score only dates an obs condition holds, e.g. 30-day rain totals during droughts: run `indicator` on the obs as daily totals in mm (`--rule "precip sum 30d < 50mm"`) for the mask, put both inputs on 30-day totals (`aggregate-temporal --period '30 day'`, then `convert-to-totals`), then `--metric mae --filter drought.zarr`. Several `--filter` masks must all hold. For locally extreme days, take the q90 from `climatology --quantiles 0.9`, `difference` the obs minus it, and mask with `indicator --rule "precip >= 0mm/day"` (the threshold in the difference's units).
+
+### Event windows across the init
+An event window can start before the init: `blend-obs --days N-1` puts the observed days before each init in front of the forecast as negative leads, then `aggregate-temporal --time-dim step --window 'N day' --align left|right|center` rolls the same N-day window on the forecast and (on `time`) on the obs. A left-aligned window at lead −10 is 10 observed days plus 6 forecast days of a 16-day event; `--keep step` scores each lead, negative ones included. For every day as an init, `densify` the forecast first.
+
+| Score | Mask (on the obs, daily) | Window on both inputs | verify |
+|---|---|---|---|
+| Rain on big-rain days | `indicator "precip >= 15mm"` | 5 days, `--align center` | `--metric smape --filter` |
+| Rain during dry spells | `indicator "precip < 1.5mm/day"` on 5-day right-aligned means | 5 days, `--align right` | `--metric fcst --filter` |
+| Dry spells, two-sided | the obs mask, and the same rule on the blended forecast's windows (ensemble mean or `--probability` then `>= 0.5`) | 5 days, `--align right` | `--metric mae --filter-any OBS_MASK --filter-any FC_MASK` |
+| Early-season accumulation | `label-group --time year` (or seasons), then `indicator "precip running-sum >= 100mm" --first-within 1d --by year` on daily totals | 30 days, `--align right` | `--metric mae --filter` |
+| Rain days within ±2 days | `indicator "precip >= 3mm"` on obs and on the forecast members, each rolled with `--window '5 day' --align center --method max` | — | `--metric pod --threshold 1 --member-fraction 0.5` |
+
+For seasons as a share of their own rain, use `running-share` (`>= 0.15`) in place of `running-sum`; `group-sum >= 150mm` in the same rule leaves out dry seasons. `indicator --min-coverage` keeps seasons with a few missing days, their sums estimated.
