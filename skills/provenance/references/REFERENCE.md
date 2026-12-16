@@ -19,14 +19,14 @@ Each history value must be a JSON array. Each entry is an object with:
 - `skill` — non-empty string (any name; external tools may write their own).
 - `version` — string.
 - `args` — object.
-- `input` — `null` (a fetcher), a `{basename, hash}` object, or an array of them. Each may carry a nested `history`, which is validated recursively.
+- `input` — `null` (a fetcher), a `{basename, hash}` object, or an array of them. In a flat history, an input that a recorded step made also has `node`; in a nested history, each may carry its own `history`, which is validated recursively.
 - `commit` — optional non-empty string (git SHA).
 - `repo` — optional non-empty string (clone URL).
 - `dirty` — optional boolean.
 
 Unknown keys are listed as notes and do not fail validation.
 
-A history can also be flat: every step once, oldest first, each with an `id`, and each input naming the step that made it as `node`. The lineage and the reproduction script read a flat history as its nested form, so both print the same either way; `json` prints the history as stored.
+Histories come in two forms. A flat history lists every step once, oldest first, with the step that made the file last; each step has an `id`, and each input names the step that made it by that id in `node`. In a nested history, from older skills, each input of a join carries its own history under `history`. `human` and `script` print the same for both forms; `json` prints the history as stored.
 
 ## Reproduction script
 
