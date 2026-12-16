@@ -612,3 +612,52 @@ def test_summary_lists_differing_fetch_args(tmp_path, provenance, capsys):
     )
     assert "lead" not in captured
     assert "recorded no commit" not in captured
+
+
+def test_flat_history_prints_like_nested(tmp_path, provenance, capsys):
+    # A fetch both join inputs share, one input clipped first, then a later step.
+    fetch = {**_fetch("dynamical-fetch"), "args": {"bbox": "1/2/3/4"}}
+    clip = {"skill": "clip-region", "version": "0.0.3", "args": {"bbox": "1/2/2/3"}}
+    join = {"skill": "difference", "version": "0.0.2", "commit": "abc123def4567890", "args": {}}
+    drop = {"skill": "drop", "version": "0.0.1", "args": {"variable": ["x"]}}
+    nested = [
+        {
+            **join,
+            "input": [
+                {
+                    "basename": "clip.zarr",
+                    "hash": "c",
+                    "history": [
+                        fetch,
+                        {**clip, "input": {"basename": "fetch.zarr", "hash": "f"}},
+                    ],
+                },
+                {"basename": "fetch.zarr", "hash": "f", "history": [fetch]},
+            ],
+        },
+        {**drop, "input": {"basename": "diff.zarr", "hash": "d"}},
+    ]
+    flat = [
+        {"id": "f1", **fetch},
+        {"id": "c1", **clip, "input": {"basename": "fetch.zarr", "hash": "f", "node": "f1"}},
+        {
+            "id": "d1",
+            **join,
+            "input": [
+                {"basename": "clip.zarr", "hash": "c", "node": "c1"},
+                {"basename": "fetch.zarr", "hash": "f", "node": "f1"},
+            ],
+        },
+        {"id": "x1", **drop, "input": {"basename": "diff.zarr", "hash": "d", "node": "d1"}},
+    ]
+    outputs = {}
+    for name, history in (("nested", nested), ("flat", flat)):
+        out = _stamp_history(tmp_path / name / "out.zarr", history)
+        for fmt in ("human", "script"):
+            run_skill(provenance, "-i", str(out), "--format", fmt)
+            outputs[name, fmt] = capsys.readouterr().out
+
+    assert outputs["flat", "human"] == outputs["nested", "human"]
+    assert outputs["flat", "script"] == outputs["nested", "script"]
+    assert "input branch b (fetch.zarr)" in outputs["flat", "human"]
+    assert outputs["flat", "script"].count("dynamical-fetch)") == 2

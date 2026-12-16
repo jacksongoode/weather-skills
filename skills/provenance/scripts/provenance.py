@@ -131,6 +131,42 @@ def _read_raw_histories(path: Path) -> tuple[dict, str | None]:
     )
 
 
+def _nested(chain: list) -> list:
+    """The nested form of a flat history; any other history comes back unchanged.
+
+    A flat history lists each step once with an ``id``, and each input names
+    the step that made it as ``node``. In the nested form a single input
+    follows the step before it and each input of a join carries its own
+    history, which is what the lineage and the script walk.
+    """
+    if not chain or not isinstance(chain[-1], dict) or "id" not in chain[-1]:
+        return chain
+    by_id = {step["id"]: step for step in chain if isinstance(step, dict) and "id" in step}
+    memo = {}
+
+    def history(step_id):
+        if step_id not in memo:
+            step = {k: v for k, v in by_id[step_id].items() if k != "id"}
+            value = step.get("input")
+            items = value if isinstance(value, list) else [value] if isinstance(value, dict) else []
+            refs = []
+            for item in items:
+                if not isinstance(item, dict):
+                    refs.append(item)
+                    continue
+                ref = {k: v for k, v in item.items() if k != "node"}
+                if isinstance(value, list):
+                    ref["history"] = history(item["node"]) if item.get("node") in by_id else []
+                refs.append(ref)
+            parent = refs[0] if isinstance(value, dict) else None
+            step["input"] = refs if isinstance(value, list) else parent or value
+            upstream = value.get("node") if isinstance(value, dict) else None
+            memo[step_id] = (history(upstream) if upstream in by_id else []) + [step]
+        return memo[step_id]
+
+    return history(chain[-1]["id"])
+
+
 def _read_artifact(path: Path) -> dict:
     raw, source = _read_raw_histories(path)
     chains = {}
@@ -634,6 +670,8 @@ def provenance(input, format, check, full, **kwargs):
         print(f"no provenance recorded on {input}")
         return
 
+    if format != "json":
+        data["chains"] = {label: _nested(chain) for label, chain in data["chains"].items()}
     if format == "human":
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
