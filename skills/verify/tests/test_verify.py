@@ -3,6 +3,7 @@
 import json
 
 import numpy as np
+import pandas as pd
 import pytest
 import xarray as xr
 from conftest import load_skill, make_forecast, make_gridded, make_point_obs, run_skill, write_zarr
@@ -673,3 +674,89 @@ def test_repeated_dates_refused(tmp_path, verify_fn, where, capsys):
         run_skill(verify_fn, *args)
     assert exc.value.code == 2
     assert "repeated dates" in capsys.readouterr().err
+
+
+# --- time margin (--margin) and dates -----------------------------------------------------
+
+
+def test_margin_counts_a_near_forecast_event_as_a_hit(tmp_path, verify_fn):
+    # One daily forecast with an event at lead day 4; the obs event is on day 6.
+    fc = make_forecast(n_step=10, lats=(1.0,), lons=(10.0,), name="precip", fill=0.0)
+    fc["precip"] = fc["precip"].where(fc["step"] != np.timedelta64(4, "D"), 5.0)
+    obs = make_gridded(n_time=12, lats=(1.0,), lons=(10.0,), fill=0.0)
+    obs["precip"] = obs["precip"].where(obs["time"] != np.datetime64("2026-01-07", "ns"), 5.0)
+    obs["precip"].attrs = fc["precip"].attrs = {"units": "mm day-1"}
+    run = (tmp_path, verify_fn, fc, obs, "pod", "far")
+    for margin, pod, far in ((None, 0, 1), (1, 0, 1), (2, 1, 0)):
+        extra = ("--threshold", "1") + (() if margin is None else ("--margin", str(margin)))
+        ds = _score(*run, extra=extra, keep=())
+        assert (float(ds["pod"]), float(ds["far"])) == (pod, far), margin
+    assert json.loads(ds["pod"].attrs["verify_config"])["margin_days"] == 2
+    hourly = (obs / 24).assign(precip=lambda d: d["precip"].assign_attrs(units="mm h-1"))
+    ds = _score(tmp_path, verify_fn, fc, hourly, "pod", extra=("--threshold", "1", "--margin", "2"))
+    assert float(ds["pod"].sum()) == 1  # the softened obs is converted to mm day-1 too
+    _expect_exit(_score, *run, extra=("--margin", "2"))  # no --threshold
+    _expect_exit(_score, tmp_path, verify_fn, fc, obs, "mae", extra=("--margin", "2"))
+
+
+def test_dates_are_scored_in_days(tmp_path, verify_fn):
+    # Forecast leads of 5, 10 and 3 days from a 1 March init; obs dates 6 and 7 days after it,
+    # and one before it (not scored).
+    init = np.datetime64("2026-03-01", "ns")
+    leads = (np.array([5, 10, 3]) * np.timedelta64(1, "D")).astype("timedelta64[ns]")
+    lon = {"longitude": [10.0, 11.0, 12.0]}
+    fc = xr.DataArray(leads[None, None], dims=("time", "latitude", "longitude"))
+    fc = xr.Dataset({"date": fc.assign_coords(time=[init], latitude=[1.0], **lon)})
+    dates = init + (np.array([6, 7, -2]) * np.timedelta64(1, "D")).astype("timedelta64[ns]")
+    obs = xr.DataArray(dates[None], dims=("latitude", "longitude"))
+    obs = xr.Dataset({"date": obs.assign_coords(latitude=[1.0], **lon)})
+    ds = _score(tmp_path, verify_fn, fc, obs, "mae", "bias", keep=())
+    assert float(ds["n_valid"]) == 2
+    assert float(ds["mae"]) == pytest.approx(2)  # (1 + 3) / 2
+    assert float(ds["bias"]) == pytest.approx(1)  # (-1 + 3) / 2
+    assert ds["mae"].attrs["units"] == "d"
+    # Dates take only the error metrics, and obs dates must pair with each forecast.
+    _expect_exit(_score, tmp_path, verify_fn, fc, obs, "pod", extra=("--threshold", "20000"))
+    seasons = obs.expand_dims(year=[2025, 2026])
+    _expect_exit(_score, tmp_path, verify_fn, fc, seasons, "mae")
+    doy = obs.assign(date=xr.full_like(obs["date"], 66.0, dtype=float))
+    _expect_exit(_score, tmp_path, verify_fn, fc, doy, "mae")  # a day of year, not a date
+
+
+def test_durations_are_scored_in_days(tmp_path, verify_fn):
+    lon = {"longitude": [10.0, 11.0]}
+    spell = (np.array([[3, 8]]) * np.timedelta64(1, "D")).astype("timedelta64[ns]")
+    fc = xr.Dataset({"spell": xr.DataArray(spell, dims=("latitude", "longitude"))})
+    fc = fc.assign_coords(latitude=[1.0], **lon)
+    obs = fc.copy(deep=True)
+    obs["spell"] = obs["spell"] + np.timedelta64(2, "D")
+    ds = _score(tmp_path, verify_fn, fc, obs, "mae", "bias", keep=())
+    assert (float(ds["mae"]), float(ds["bias"])) == (2, -2)
+
+
+def test_dates_skip_members_without_one(tmp_path, verify_fn):
+    # Cell 1: members on days 4, 6 and none; cell 2: day 4 and two without. Obs days 6 and 7.
+    init = np.datetime64("2026-03-01", "ns")
+    days = np.array([[4, 6, np.nan], [4, np.nan, np.nan]])
+    leads = pd.to_timedelta(days.ravel(), unit="D").to_numpy().reshape(days.shape)
+    lon = {"longitude": [10.0, 11.0]}
+    fc = xr.DataArray(leads[None, None], dims=("time", "latitude", "longitude", "number"))
+    fc = xr.Dataset(
+        {"date": fc.assign_coords(time=[init], latitude=[1.0], number=[0, 1, 2], **lon)}
+    )
+    dates = init + pd.to_timedelta([6, 7], unit="D").to_numpy()
+    obs = xr.DataArray(dates[None], dims=("latitude", "longitude"))
+    obs = xr.Dataset({"date": obs.assign_coords(latitude=[1.0], **lon)})
+    ds = _score(tmp_path, verify_fn, fc, obs, "mae", "crps", keep=())
+    assert float(ds["n_valid"]) == 1  # cell 2: only 1 of 3 members has a date
+    assert float(ds["mae"]) == pytest.approx(1)  # median of days 4 and 6 vs 6
+    assert float(ds["crps"]) == pytest.approx(0.5)  # (2 + 0) / 2 - 0.5 * (2 + 2) / 4
+    ds = _score(tmp_path, verify_fn, fc, obs, "spread", keep=())
+    # Variance 2 of days 4 and 6, times (2 + 1) / 2.
+    assert float(ds["spread"]) == pytest.approx(np.sqrt(2 * 3 / 2))
+    ds = _score(tmp_path, verify_fn, fc, obs, "mae", extra=("--member-fraction", "0.3"), keep=())
+    assert float(ds["n_valid"]) == 2 and float(ds["mae"]) == pytest.approx(2)  # (1 + 3) / 2
+    # Members on days 5, 6 and 30 against obs day 6: the median date is 6, the mean 13.7.
+    fc["date"][:] = pd.to_timedelta([[5, 6, 30], [5, 6, 30]], unit="D").to_numpy()[None, None]
+    ds = _score(tmp_path, verify_fn, fc, obs, "mae", "bias", keep=())
+    assert float(ds["bias"]) == pytest.approx(-0.5)  # (0 - 1) / 2: cell 2's obs is day 7

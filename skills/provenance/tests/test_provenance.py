@@ -510,3 +510,154 @@ def test_script_relinks_every_input_named_in_args(tmp_path, provenance, capsys):
     ) in captured
     assert 'drop)" --input step1.zarr --output rep.zarr' in captured
     assert captured.count("--input") == 2
+
+
+def _doubling_history(rounds):
+    """``difference(prev, prev)`` repeated: each round copies the previous history twice."""
+    history = [{**_fetch("dynamical-fetch"), "commit": "111111111111"}]
+    for n in range(rounds):
+        ref = {"basename": f"r{n}.zarr", "hash": f"h{n}", "history": history}
+        history = [
+            {
+                "skill": "difference",
+                "version": "0.0.2",
+                "commit": "222222222222",
+                "args": {"round": n},
+                "input": [ref, ref],
+            }
+        ]
+    return history
+
+
+def test_long_human_lineage_prints_summary(tmp_path, provenance, capsys):
+    out = _stamp_history(tmp_path / "deep.zarr", _doubling_history(10))
+
+    run_skill(provenance, "-i", str(out))
+
+    captured = capsys.readouterr().out
+    assert "Summary of deep.zarr" in captured
+    assert "(2,047 recorded steps, 11 distinct)" in captured
+    assert "Data sources (1 distinct fetches):" in captured
+    assert "  dynamical-fetch, 1 fetch\n" in captured
+    assert "Final step:\n  1. difference (v0.0.2 @222222222222)" in captured
+    assert "Inputs of the final step, each with the step that made it:" in captured
+    assert captured.count("  r9.zarr: difference (v0.0.2) round=8") == 2
+    assert "args: round=9" in captured
+    assert "input branch" not in captured
+    assert "Warnings" not in captured
+    assert len(captured) < 2_000
+
+
+def test_full_prints_whole_long_lineage(tmp_path, provenance, capsys):
+    out = _stamp_history(tmp_path / "deep.zarr", _doubling_history(10))
+
+    run_skill(provenance, "-i", str(out), "--full")
+
+    captured = capsys.readouterr().out
+    assert "Summary of" not in captured
+    assert captured.count("dynamical-fetch") == 1024
+
+
+def test_summary_shortens_long_args_and_warns(tmp_path, provenance, capsys):
+    history = _doubling_history(10)
+    history.append(
+        {
+            "skill": "plot",
+            "version": "2.0.0",
+            "dirty": True,
+            "commit": "333333333333",
+            "args": {"spec": "x" * 5_000},
+            "input": {"basename": "r10.zarr", "hash": "h"},
+        }
+    )
+    out = _stamp_history(tmp_path / "fig.zarr", history)
+
+    run_skill(provenance, "-i", str(out))
+
+    captured = capsys.readouterr().out
+    assert "Last 2 of 2 steps:" in captured
+    assert "(5,002 chars)" in captured
+    assert "1 step(s) ran from a working tree with uncommitted changes." in captured
+    assert "1 step(s) recorded no commit." not in captured
+    assert "Inputs of the final step" not in captured
+
+
+def test_summary_lists_differing_fetch_args(tmp_path, provenance, capsys):
+    dates = [f"2020-01-{d:02d}" for d in range(1, 31)]
+    fetches = [
+        {**_fetch("dynamical-fetch"), "args": {"dataset": name, "time": dates[:n], "lead": None}}
+        for n, name in enumerate(["gfs", "gefs", "ifs", "aifs", "icon"], start=10)
+    ]
+    history = [
+        {
+            "skill": "concat",
+            "version": "0.0.1",
+            "args": {"pad": "x" * 30_000},
+            "input": [
+                {"basename": f"f{n}.zarr", "hash": "h", "history": [f]}
+                for n, f in enumerate(fetches)
+            ],
+        }
+    ]
+    out = _stamp_history(tmp_path / "many.zarr", history)
+
+    run_skill(provenance, "-i", str(out))
+
+    captured = capsys.readouterr().out
+    assert "  dynamical-fetch, 5 fetches\n" in captured
+    assert "    dataset: 5 values, first 'aifs', last 'ifs'" in captured
+    assert (
+        "    time: 5 values, first ['2020-01-01', ..., '2020-01-10'] (10 items), last ['2020-01-01', ..., '2020-01-14'] (14 items)\n"
+        in captured
+    )
+    assert "lead" not in captured
+    assert "recorded no commit" not in captured
+
+
+def test_flat_history_prints_like_nested(tmp_path, provenance, capsys):
+    # A fetch both join inputs share, one input clipped first, then a later step.
+    fetch = {**_fetch("dynamical-fetch"), "args": {"bbox": "1/2/3/4"}}
+    clip = {"skill": "clip-region", "version": "0.0.3", "args": {"bbox": "1/2/2/3"}}
+    join = {"skill": "difference", "version": "0.0.2", "commit": "abc123def4567890", "args": {}}
+    drop = {"skill": "drop", "version": "0.0.1", "args": {"variable": ["x"]}}
+    nested = [
+        {
+            **join,
+            "input": [
+                {
+                    "basename": "clip.zarr",
+                    "hash": "c",
+                    "history": [
+                        fetch,
+                        {**clip, "input": {"basename": "fetch.zarr", "hash": "f"}},
+                    ],
+                },
+                {"basename": "fetch.zarr", "hash": "f", "history": [fetch]},
+            ],
+        },
+        {**drop, "input": {"basename": "diff.zarr", "hash": "d"}},
+    ]
+    flat = [
+        {"id": "f1", **fetch},
+        {"id": "c1", **clip, "input": {"basename": "fetch.zarr", "hash": "f", "node": "f1"}},
+        {
+            "id": "d1",
+            **join,
+            "input": [
+                {"basename": "clip.zarr", "hash": "c", "node": "c1"},
+                {"basename": "fetch.zarr", "hash": "f", "node": "f1"},
+            ],
+        },
+        {"id": "x1", **drop, "input": {"basename": "diff.zarr", "hash": "d", "node": "d1"}},
+    ]
+    outputs = {}
+    for name, history in (("nested", nested), ("flat", flat)):
+        out = _stamp_history(tmp_path / name / "out.zarr", history)
+        for fmt in ("human", "script"):
+            run_skill(provenance, "-i", str(out), "--format", fmt)
+            outputs[name, fmt] = capsys.readouterr().out
+
+    assert outputs["flat", "human"] == outputs["nested", "human"]
+    assert outputs["flat", "script"] == outputs["nested", "script"]
+    assert "input branch b (fetch.zarr)" in outputs["flat", "human"]
+    assert outputs["flat", "script"].count("dynamical-fetch)") == 2

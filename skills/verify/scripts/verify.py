@@ -94,7 +94,17 @@ def _anom_covariance(p):
 
 
 def _contingency(p, fc_event, obs_event):
-    return ((p["fc_event"] == fc_event) & (p["obs_event"] == obs_event)).astype(float)
+    # Fuzzy detection (Parasuraman et al. 2000): with --margin, fc_soft and obs_soft mark an
+    # event within the margin, so a forecast event that near an observed one is a hit and not
+    # a false alarm. Without a margin these are the plain counts.
+    fc, obs = p["fc_event"].astype(float), p["obs_event"]
+    if fc_event and obs_event:
+        return np.minimum(p.get("fc_soft", fc), obs)
+    if obs_event:
+        return np.maximum(obs - p.get("fc_soft", fc), 0)
+    if fc_event:
+        return np.maximum(fc - p.get("obs_soft", obs), 0)
+    return np.minimum(1 - fc, 1 - p.get("obs_soft", obs))
 
 
 def _obs_event(p):
@@ -111,18 +121,19 @@ def _crps(p, fair):
         return np.abs(p["error"])
     # CRPS = E|X - y| - E|X - X'| / 2, with E|X - X'| from the sorted members.
     # The fair score averages over the m(m-1) distinct member pairs, not all m^2.
-    m = fc.sizes["number"]
+    # m counts the members with a value: NaN members (no date) sort last and are skipped.
+    m = fc.notnull().sum("number")
     ranked = xr.apply_ufunc(
         np.sort, fc, input_core_dims=[["number"]], output_core_dims=[["number"]],
         kwargs={"axis": -1},
     )  # fmt: skip
-    rank_weight = xr.DataArray(2.0 * np.arange(1, m + 1) - m - 1, dims="number")
-    spread = 2.0 * (ranked * rank_weight).sum("number") / (m * (m - 1) if fair else m**2)
+    rank = xr.DataArray(np.arange(1, fc.sizes["number"] + 1), dims="number")
+    spread = 2.0 * (ranked * (2.0 * rank - m - 1)).sum("number") / (m * (m - 1) if fair else m**2)
     return np.abs(fc - p["truth"]).mean("number") - 0.5 * spread
 
 
 def _ensemble_variance(p):
-    m = p["fc"].sizes["number"]
+    m = p["fc"].notnull().sum("number")  # members with a value
     # Finite-ensemble correction (m + 1) / m (Fortin et al. 2014).
     return p["fc"].var("number", ddof=1) * (m + 1) / m
 
@@ -317,7 +328,9 @@ def _roc(g):
 Metric = namedtuple(
     "Metric", "statistics function names needs allows units", defaults=(set(), set(), None)
 )
-_EVENT = {"needs": {"--threshold"}, "allows": {"--member-fraction"}}
+# Dates and durations, scored in days, take only these.
+_DATE_METRICS = ("bias", "mae", "mse", "rmse", "crps", "crps_fair", "spread")
+_EVENT = {"needs": {"--threshold"}, "allows": {"--member-fraction", "--margin"}}
 _PROBABILITY = {"needs": {"--threshold"}, "allows": {"--probability"}}
 _EDGES = {"allows": {"--fc-edges", "--obs-edges"}}
 _METRICS = {
@@ -554,6 +567,12 @@ def _to_units(da, units, role):
     action="store_true",
     help="Weigh each grid cell by cos(latitude) when pooling.",
 )
+@weather_skill.argument(
+    "--margin",
+    type=int,
+    help="Event metrics on daily data: a forecast event within this many days of an observed "
+    "one counts as a hit, not a miss and a false alarm.",
+)
 def verify(
     forecast,
     obs,
@@ -571,6 +590,7 @@ def verify(
     keep,
     by,
     lat_weighted,
+    margin=None,
     **kwargs,
 ):
     """Verify a forecast against obs: per-sample statistics, pooled over groups, into metrics."""
@@ -587,6 +607,7 @@ def verify(
         "--obs-edges": obs_edges,
         "--filter": filter,
         "--filter-any": filter_any,
+        "--margin": margin,
     }
     given = {flag for flag, value in flags.items() if value is not None}
     if forecast is None or obs is None:
@@ -603,6 +624,36 @@ def verify(
                 "name one with -v NAME"
             )
     fc, truth = forecast[fc_name], obs[obs_name]
+    # Dates and durations are scored in days. A forecast lead scored against obs dates becomes
+    # its date (init + lead), and an obs date on or before the init is left out: a forecast from
+    # that init cannot predict it.
+    if fc.dtype.kind == "m" and truth.dtype.kind == "M" and "time" in fc.coords:
+        fc = fc["time"] + fc
+        truth = truth.where(truth > fc["time"])
+    kinds = fc.dtype.kind + truth.dtype.kind
+    dates = kinds in ("MM", "mm")
+    if not dates and set(kinds) & set("mM"):
+        raise UsageError(
+            f"forecast {fc_name!r} ({fc.dtype}) and obs {obs_name!r} ({truth.dtype}) must both "
+            "be dates (a forecast may give leads from its init), or both durations; name the "
+            "date variable of each with -v."
+        )
+    if dates:
+        epoch = np.datetime64("1970-01-01", "ns") if kinds == "MM" else np.timedelta64(0, "ns")
+        fc, truth = (
+            ((da - epoch) / np.timedelta64(1, "D")).pint.quantify("d") for da in (fc, truth)
+        )
+        other = [m for m in metrics if m not in _DATE_METRICS]
+        if other:
+            raise UsageError(
+                f"dates are scored in days with {', '.join(_DATE_METRICS)}; drop {', '.join(other)}."
+            )
+        unpaired = sorted(set(truth.dims) - set(fc.dims))
+        if unpaired:
+            raise UsageError(
+                f"--obs dates have dims {unpaired} the forecast lacks, so every forecast would be "
+                "scored against each; select the one that goes with the forecast first."
+            )
     members = "number" in fc.dims
     quintiles = "quintile" in fc.dims
 
@@ -613,11 +664,15 @@ def verify(
             what = "an ensemble forecast with at least 2 members" if need == "ensemble" else need
             raise UsageError(f"--metric {m} needs {what}.")
     for flag in sorted(given - {"--forecast", "--obs", "--filter", "--filter-any"}):
+        if flag == "--member-fraction" and dates:
+            continue  # the share of members that need a date
         if not any(flag in _METRICS[m].needs | _METRICS[m].allows for m in metrics):
             raise UsageError(f"{flag} is not used by any of: {', '.join(metrics)}.")
     # Checks that depend on the data, not only on which flags are given.
     if (fc_edges is None) != (obs_edges is None):
         raise UsageError("--fc-edges and --obs-edges go together.")
+    if margin is not None and margin < 0:
+        raise UsageError(f"--margin must be 0 or more days; got {margin}")
     if member_fraction is not None:
         if not 0 < member_fraction <= 1:
             raise UsageError(f"--member-fraction must be in (0, 1]; got {member_fraction}")
@@ -691,7 +746,6 @@ def verify(
     if "number" in truth.dims:
         # A NaN member leaves the mean NaN (no mean over the members left).
         truth = truth.mean("number", skipna=False, keep_attrs=True)
-    truth = _at_valid_times(truth, fc, "--obs")
     units = fc_units = fc.pint.units
     if quintiles:
         # Category probabilities: the units belong to the quintile_threshold edges.
@@ -705,10 +759,19 @@ def verify(
             units = ureg.Unit("K")
         fc = fc.pint.to(units).pint.dequantify()
     truth = _to_units(truth, units, f"--obs {obs_name!r}")
+    if margin is not None:
+        # The obs's largest value within the margin, over its own daily record.
+        if (
+            "time" not in truth.dims
+            or (np.diff(truth["time"].values) != np.timedelta64(1, "D")).any()
+        ):
+            raise UsageError("--margin needs --obs on a daily time axis.")
+        soft_obs = truth.rolling(time=2 * margin + 1, center=True, min_periods=1).max()
+    truth = _at_valid_times(truth, fc, "--obs")
 
     # Side inputs: the climatology, rps edges and filter masks, each paired with the
     # forecast leads like the obs.
-    side = []
+    side = [] if margin is None else [("obs_soft", soft_obs, "--obs")]
     if clim is not None:
         name = next(
             (n for n in (variable, f"{fc_name}_avg", fc_name, f"{obs_name}_avg") if n in clim),
@@ -776,6 +839,9 @@ def verify(
     # A NaN member leaves the sample out, as it leaves the ensemble mean NaN.
     core = [d for d in ("number", "quintile") if d in fc.dims]
     valid = (fc.notnull().all(core) if core else fc.notnull()) & truth.notnull()
+    if dates and members:
+        # Members with no date are skipped, while enough members have one.
+        valid = (fc.notnull().mean("number") >= (member_fraction or 0.5)) & truth.notnull()
     hit = None  # --filter-any: at least one of those masks is 1
     for key, e in extras.items():
         if key.startswith("filter_any"):
@@ -787,7 +853,9 @@ def verify(
     if hit is not None:
         valid = valid & hit
 
-    mean = fc.mean("number") if members else fc
+    # On dates, the median member date: members often split between an early and a late date,
+    # and the mean of the two lands on a date neither group forecast.
+    mean = (fc.median("number") if dates else fc.mean("number")) if members else fc
     paired = {"fc": fc, "mean": mean, "truth": truth, "error": mean - truth, "bins": bins}
     paired |= {k: v for k, v in extras.items() if not k.startswith("filter")}
     if cutoff is not None:
@@ -801,6 +869,14 @@ def verify(
             paired["fc_event"] = paired["prob"] >= member_fraction
         else:
             paired["fc_event"] = mean >= cutoff
+        if margin is not None:
+            axis = "step" if "step" in fc.dims else "time"
+            if (np.diff(fc[axis].values) != np.timedelta64(1, "D")).any():
+                raise UsageError(f"--margin needs --forecast on a daily {axis} axis.")
+            fc_soft = paired["fc_event"].astype(float)
+            window = {axis: 2 * margin + 1}
+            paired["fc_soft"] = fc_soft.rolling(window, center=True, min_periods=1).max()
+            paired["obs_soft"] = (paired["obs_soft"] >= cutoff).astype(float)
     fields = {c: _STATISTICS[c](paired) for c in statistics}
 
     # One sample set for every statistic: a NaN in any statistic drops that sample from all,
@@ -870,6 +946,7 @@ def verify(
         "keep": list(keep or ()),
         "by": list(by or ()),
         "lat_weighted": bool(lat_weighted),
+        "margin_days": margin,
     }
     unit_of = {"units": units, "units^2": units**2 if units is not None else None, None: None}
     out = xr.Dataset()
