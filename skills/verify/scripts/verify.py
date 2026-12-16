@@ -834,7 +834,9 @@ def verify(
         else:
             valid = valid & (e.notnull().all("category_edge") if "edges" in key else e.notnull())
 
-    mean = fc.mean("number") if members else fc
+    # On dates, the median member date: members often split between an early and a late onset,
+    # and the mean of the two lands on a date neither forecast.
+    mean = (fc.median("number") if dates else fc.mean("number")) if members else fc
     paired = {"fc": fc, "mean": mean, "truth": truth, "error": mean - truth, "bins": bins}
     paired |= {k: v for k, v in extras.items() if not k.startswith("filter")}
     if cutoff is not None:

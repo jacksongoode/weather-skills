@@ -680,9 +680,14 @@ def test_dates_skip_members_without_one(tmp_path, verify_fn):
     obs = xr.Dataset({"onset": obs.assign_coords(latitude=[1.0], **lon)})
     ds = _score(tmp_path, verify_fn, fc, obs, "mae", "crps", keep=())
     assert float(ds["n_valid"]) == 1  # cell 2: only 1 of 3 members has a date
-    assert float(ds["mae"]) == pytest.approx(1)  # mean of days 4 and 6 vs 6
+    assert float(ds["mae"]) == pytest.approx(1)  # median of days 4 and 6 vs 6
     assert float(ds["crps"]) == pytest.approx(0.5)  # (2 + 0) / 2 - 0.5 * (2 + 2) / 4
     ds = _score(tmp_path, verify_fn, fc, obs, "spread", keep=())
-    assert float(ds["spread"]) == pytest.approx(np.sqrt(2 * 3 / 2))  # var 2 of 2 members, 1 mse
+    # Variance 2 of days 4 and 6, times (2 + 1) / 2.
+    assert float(ds["spread"]) == pytest.approx(np.sqrt(2 * 3 / 2))
     ds = _score(tmp_path, verify_fn, fc, obs, "mae", extra=("--member-fraction", "0.3"), keep=())
     assert float(ds["n_valid"]) == 2 and float(ds["mae"]) == pytest.approx(2)  # (1 + 3) / 2
+    # Members on days 5, 6 and 30 against obs day 6: the median date is 6, the mean 13.7.
+    fc["onset"][:] = pd.to_timedelta([[5, 6, 30], [5, 6, 30]], unit="D").to_numpy()[None, None]
+    ds = _score(tmp_path, verify_fn, fc, obs, "mae", "bias", keep=())
+    assert float(ds["bias"]) == pytest.approx(-0.5)  # (0 - 1) / 2: cell 2's obs is day 7
