@@ -637,10 +637,10 @@ def test_dates_are_scored_in_days(tmp_path, verify_fn):
     leads = (np.array([5, 10, 3]) * np.timedelta64(1, "D")).astype("timedelta64[ns]")
     lon = {"longitude": [10.0, 11.0, 12.0]}
     fc = xr.DataArray(leads[None, None], dims=("time", "latitude", "longitude"))
-    fc = xr.Dataset({"onset": fc.assign_coords(time=[init], latitude=[1.0], **lon)})
+    fc = xr.Dataset({"date": fc.assign_coords(time=[init], latitude=[1.0], **lon)})
     dates = init + (np.array([6, 7, -2]) * np.timedelta64(1, "D")).astype("timedelta64[ns]")
     obs = xr.DataArray(dates[None], dims=("latitude", "longitude"))
-    obs = xr.Dataset({"onset": obs.assign_coords(latitude=[1.0], **lon)})
+    obs = xr.Dataset({"date": obs.assign_coords(latitude=[1.0], **lon)})
     ds = _score(tmp_path, verify_fn, fc, obs, "mae", "bias", keep=())
     assert float(ds["n_valid"]) == 2
     assert float(ds["mae"]) == pytest.approx(2)  # (1 + 3) / 2
@@ -650,7 +650,7 @@ def test_dates_are_scored_in_days(tmp_path, verify_fn):
     _expect_exit(_score, tmp_path, verify_fn, fc, obs, "pod", extra=("--threshold", "20000"))
     seasons = obs.expand_dims(year=[2025, 2026])
     _expect_exit(_score, tmp_path, verify_fn, fc, seasons, "mae")
-    doy = obs.assign(onset=xr.full_like(obs["onset"], 66.0, dtype=float))
+    doy = obs.assign(date=xr.full_like(obs["date"], 66.0, dtype=float))
     _expect_exit(_score, tmp_path, verify_fn, fc, doy, "mae")  # a day of year, not a date
 
 
@@ -673,11 +673,11 @@ def test_dates_skip_members_without_one(tmp_path, verify_fn):
     lon = {"longitude": [10.0, 11.0]}
     fc = xr.DataArray(leads[None, None], dims=("time", "latitude", "longitude", "number"))
     fc = xr.Dataset(
-        {"onset": fc.assign_coords(time=[init], latitude=[1.0], number=[0, 1, 2], **lon)}
+        {"date": fc.assign_coords(time=[init], latitude=[1.0], number=[0, 1, 2], **lon)}
     )
     dates = init + pd.to_timedelta([6, 7], unit="D").to_numpy()
     obs = xr.DataArray(dates[None], dims=("latitude", "longitude"))
-    obs = xr.Dataset({"onset": obs.assign_coords(latitude=[1.0], **lon)})
+    obs = xr.Dataset({"date": obs.assign_coords(latitude=[1.0], **lon)})
     ds = _score(tmp_path, verify_fn, fc, obs, "mae", "crps", keep=())
     assert float(ds["n_valid"]) == 1  # cell 2: only 1 of 3 members has a date
     assert float(ds["mae"]) == pytest.approx(1)  # median of days 4 and 6 vs 6
@@ -688,6 +688,6 @@ def test_dates_skip_members_without_one(tmp_path, verify_fn):
     ds = _score(tmp_path, verify_fn, fc, obs, "mae", extra=("--member-fraction", "0.3"), keep=())
     assert float(ds["n_valid"]) == 2 and float(ds["mae"]) == pytest.approx(2)  # (1 + 3) / 2
     # Members on days 5, 6 and 30 against obs day 6: the median date is 6, the mean 13.7.
-    fc["onset"][:] = pd.to_timedelta([[5, 6, 30], [5, 6, 30]], unit="D").to_numpy()[None, None]
+    fc["date"][:] = pd.to_timedelta([[5, 6, 30], [5, 6, 30]], unit="D").to_numpy()[None, None]
     ds = _score(tmp_path, verify_fn, fc, obs, "mae", "bias", keep=())
     assert float(ds["bias"]) == pytest.approx(-0.5)  # (0 - 1) / 2: cell 2's obs is day 7
