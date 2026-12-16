@@ -16,17 +16,18 @@ Prints the chain of skill runs that produced a Zarr or figure; it reads only and
 ## Usage
 
 ```bash
-uv run ${CLAUDE_SKILL_DIR}/scripts/provenance.py -i ARTIFACT [--format human|json|script] [--check]
+uv run ${CLAUDE_SKILL_DIR}/scripts/provenance.py -i ARTIFACT [--format human|json|script] [--full] [--check]
 ```
 
 ### Arguments
 - `--input`, `-i` — a Zarr directory; a `.png`, `.jpg`/`.jpeg`, `.gif`, `.html`/`.htm`, `.pdf` or `.svg` figure; a `.geojson`/`.json` file; or a `.csv`/`.xlsx` table (its history is in `<name>.history.json` beside it). Required.
 - `--format` — `human` (readable lineage), `json` (raw history), or `script` (bash reproduction). Default: `human`.
+- `--full` — with `human`, print the whole lineage even when it is longer than 20,000 characters.
 - `--check` — validate the history's schema instead of printing it; overrides `--format`.
 
 ### Output
 Everything goes to stdout; redirect to keep a file.
-- `human`: steps oldest first, each with skill, version, commit (when recorded, plus `dirty` if the working tree had changes), input file name, and the args that were set. Steps that combine several inputs (`concat`, `difference`, `verify`, …) list each input's own history under a label `a`, `b`, …. A Zarr's `weather_skills_source` attr prints first.
+- `human`: steps oldest first, each with skill, version, commit (when recorded, plus `dirty` if the working tree had changes), input file name, and the args that were set. Steps that combine several inputs (`concat`, `difference`, `verify`, …) list each input's own history under a label `a`, `b`, …. A Zarr's `weather_skills_source` attr prints first. A lineage longer than 20,000 characters prints as a summary instead: recorded and distinct step counts, the data sources (a block per fetch skill: an arg every fetch shares once, one that differs as its values, or as its count, first and last when there are more than 3), the last 3 steps, the step that made each input of a final step that combines several inputs, and warnings for steps with uncommitted changes, or with no commit when other steps recorded one. Long arg values are cut and show their length. Pass `--full` for the whole lineage.
 - `json`: the history array; a PNG with several labelled history keys prints a `{label: history}` object.
 - `script`: a bash script, run from an empty directory, that reruns each step at its recorded commit and writes intermediates as `stepN.zarr` (one file per input branch as `a.zarr`, `b.zarr`, …) and the final step under the artifact's own name.
 - `--check`: `valid …` and exit 0; no history exits 1; invalid history lists each violation with its location and exits 2.
