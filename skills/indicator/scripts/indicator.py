@@ -41,7 +41,12 @@ _AGGS = (
     "count-below",
     "consecutive-above",
     "consecutive-below",
+    "running-sum",
+    "running-share",
+    "group-sum",
 )
+# Group aggregations take no window: they run over each --by group (the whole axis without it).
+_GROUP_AGGS = frozenset({"running-sum", "running-share", "group-sum"})
 _COUNT_OR_CONSEC = frozenset(
     {"count-above", "count-below", "consecutive-above", "consecutive-below"}
 )
@@ -190,6 +195,33 @@ def _parse_clause(text: str, source: str) -> Clause:
         )
     agg = tokens[i]
     i += 1
+    if agg in _GROUP_AGGS:
+        if i + 1 >= len(tokens) or tokens[i] not in _OPS:
+            raise UsageError(
+                f"clause {text!r} in --rule {source!r} needs a comparator and threshold after "
+                f"{agg} (no window), e.g. 'precip {agg} >= "
+                f"{'0.15' if agg == 'running-share' else '100mm'}'"
+            )
+        op = _parse_op(tokens[i], source)
+        threshold, units = _parse_quantity(tokens[i + 1], source, "threshold")
+        if agg == "running-share" and units is not None:
+            raise UsageError(
+                f"running-share is a fraction of the group total (0-1), so its threshold "
+                f"{tokens[i + 1]!r} in --rule {source!r} takes no units"
+            )
+        after, within = _parse_tail(tokens, i + 2, text, source, agg)
+        return Clause(
+            negate=negate,
+            variable=variable,
+            agg=agg,
+            window=0,
+            op=op,
+            threshold=threshold,
+            daily_threshold=None,
+            units=units,
+            after=after,
+            within=within,
+        )
 
     daily_threshold = None
     units = None
@@ -295,11 +327,18 @@ _OPS = {
 
 
 def evaluate_spec(
-    ds, spec, dim: str, variable_override: str | None, step_days: int = 1
+    ds,
+    spec,
+    dim: str,
+    variable_override: str | None,
+    step_days: int = 1,
+    groups: xr.DataArray | None = None,
+    min_coverage: float = 1.0,
 ) -> xr.DataArray:
     """Return a 0/1/NaN mask aligned to ``dim`` (ensemble ``number`` kept).
 
-    Clause windows are in days; ``step_days`` is the spacing of ``dim``.
+    Clause windows are in days; ``step_days`` is the spacing of ``dim``. ``groups`` labels
+    each ``dim`` entry for the group aggregations ("" = in no group).
     """
     masks = []
     order = []  # input dims, in an order every variable the rule reads agrees with
@@ -311,13 +350,14 @@ def evaluate_spec(
                 f"variable {name!r} missing from --input. Available: {list(ds.data_vars)}; "
                 "name one with -v NAME"
             )
-        _check_units(ds[name], clause.units, source=spec.source, clause_text=text.strip())
+        if clause.agg != "running-share":
+            _check_units(ds[name], clause.units, source=spec.source, clause_text=text.strip())
         dims = ds[name].dims
         for i, d in enumerate(dims):
             if d not in order:
                 later = [order.index(x) for x in dims[i + 1 :] if x in order]
                 order.insert(min(later, default=len(order)), d)
-        masks.append(_evaluate_clause(ds[name], clause, dim, step_days))
+        masks.append(_evaluate_clause(ds[name], clause, dim, step_days, groups, min_coverage))
     out = masks[0]
     combine = spec.combinator or "and"
     for other in masks[1:]:
@@ -334,6 +374,7 @@ def apply_reductions(
     detect: str | None,
     probability: bool,
     first_within: int | None = None,
+    groups: xr.DataArray | None = None,
 ) -> xr.Dataset:
     """Apply ``--first-within`` or ``--cumulative``, ``--detect``, ``--probability`` in that order.
 
@@ -346,6 +387,11 @@ def apply_reductions(
         )
     if detect is not None and cumulative:
         raise UsageError("--detect cannot be combined with --cumulative")
+    if detect is not None and groups is not None:
+        raise UsageError(
+            "--detect collapses the whole axis, so it cannot run per --by group; use "
+            "--first-within 1d --by … for a mask of each group's first event"
+        )
     if detect == "first" and probability:
         raise UsageError(
             "--detect first writes dates, not 0/1; use --detect any --probability "
@@ -354,9 +400,9 @@ def apply_reductions(
 
     field = mask
     if first_within is not None:
-        field = _first_within(field, dim, first_within)
+        field = _per_group(field, dim, groups, lambda x, d: _first_within(x, d, first_within))
     if cumulative:
-        field = _cumulative(field, dim)
+        field = _per_group(field, dim, groups, _cumulative)
 
     if detect == "first":
         return _detect_first(field, dim)
@@ -431,7 +477,9 @@ def _steps(days: int, step_days: int) -> int:
     return days // step_days
 
 
-def _evaluate_clause(da: xr.DataArray, clause, dim: str, step_days: int) -> xr.DataArray:
+def _evaluate_clause(
+    da: xr.DataArray, clause, dim: str, step_days: int, groups=None, min_coverage=1.0
+) -> xr.DataArray:
     da = _strip_pint(da)
     plain = clause.agg == "value" and clause.after is None and clause.within is None
     if dim not in da.dims and not plain:
@@ -440,8 +488,15 @@ def _evaluate_clause(da: xr.DataArray, clause, dim: str, step_days: int) -> xr.D
             f"'within' cannot run along it. A static field (e.g. a land-sea fraction) takes only "
             f"a plain comparison such as '{da.name} >= 0.5', which holds for every {dim}."
         )
-    window = 1 if clause.agg == "value" else _steps(clause.window, step_days)
-    core = _core_mask(da, clause, dim, window)
+    if clause.agg in _GROUP_AGGS:
+        value = _per_group(
+            da, dim, groups, lambda x, d: _group_value(x, d, clause.agg, min_coverage)
+        )
+        compared = _OPS[clause.op](value, clause.threshold)
+        core = xr.where(value.isnull(), np.nan, compared.astype("float32"))
+    else:
+        window = 1 if clause.agg == "value" else _steps(clause.window, step_days)
+        core = _core_mask(da, clause, dim, window)
     if clause.after is not None:
         core = core.shift({dim: -_steps(clause.after, step_days)})
     if clause.within is not None:
@@ -477,6 +532,32 @@ def _core_mask(da: xr.DataArray, clause, dim: str, window: int) -> xr.DataArray:
         rolled = _left_roll(flag, dim, window, "sum")
         return xr.where(rolled.isnull(), np.nan, (rolled == window).astype("float32"))
     raise UsageError(f"unsupported agg {agg!r}")
+
+
+def _group_value(x: xr.DataArray, dim: str, agg: str, min_coverage: float) -> xr.DataArray:
+    """Running sum, running share of the total, or the total, along ``dim`` of one group.
+
+    NaN if fewer than ``min_coverage`` of the dates are valid; above it, missing dates count
+    as nothing, so the sums are estimates.
+    """
+    running = x.fillna(0).cumsum(dim)
+    total = x.sum(dim)
+    if agg == "running-sum":
+        value = running
+    elif agg == "running-share":
+        value = running / total.where(total > 0)
+    else:
+        value = running * 0 + total
+    return value.where(x.notnull().mean(dim) >= min_coverage - 1e-9)
+
+
+def _per_group(field: xr.DataArray, dim: str, groups, fn) -> xr.DataArray:
+    """Run ``fn(slice, dim)`` on each group's dates separately; dates in no group are NaN."""
+    if groups is None:
+        return fn(field, dim)
+    keyed = field.assign_coords(_group=(dim, groups.values))
+    out = keyed.groupby("_group").map(lambda x: fn(x, dim))
+    return out.where(out["_group"] != "").drop_vars("_group").transpose(*field.dims)
 
 
 def _left_roll(da: xr.DataArray, dim: str, window: int, method: str) -> xr.DataArray:
@@ -656,8 +737,36 @@ def _step_days(ds, dim: str) -> int:
     action="store_true",
     help="Ensemble fraction True (mean over number). No-op if there is no number dim.",
 )
+@weather_skill.argument(
+    "--by",
+    action="append",
+    help=(
+        "Label coord on the time axis (from label-group, e.g. month_group, year), repeatable: "
+        "running-sum, running-share, group-sum, --cumulative and --first-within restart in "
+        "each group."
+    ),
+)
+@weather_skill.argument(
+    "--min-coverage",
+    type=float,
+    default=1.0,
+    help=(
+        "Least share of a group's dates that must be valid for running-sum, running-share "
+        "and group-sum (default 1.0); below 1, missing dates count as nothing."
+    ),
+)
 def indicator(
-    ds, rule, variable, time_dim, detect, cumulative, first_within, probability, **kwargs
+    ds,
+    rule,
+    variable,
+    time_dim,
+    detect,
+    cumulative,
+    first_within,
+    probability,
+    by,
+    min_coverage,
+    **kwargs,
 ):
     """Apply a yes/no weather rule to each day or week of a Zarr, optionally reduced to an onset date or a probability."""
     spec = parse_rule(rule)
@@ -682,7 +791,44 @@ def indicator(
     if scalar_axis:
         ds = ds.expand_dims(dim)
     step_days = 1 if plain and first_days is None else _step_days(ds, dim)
-    mask = evaluate_spec(ds, spec, dim, variable, step_days)
+    grouped = any(c.agg in _GROUP_AGGS for c in spec.clauses)
+    if not 0 < min_coverage <= 1:
+        raise UsageError(f"--min-coverage must be in (0, 1]; got {min_coverage}")
+    if min_coverage < 1 and not grouped:
+        raise UsageError("--min-coverage applies only to running-sum, running-share and group-sum")
+    if by and not (grouped or cumulative or first_days):
+        raise UsageError(
+            "--by changes only running-sum, running-share, group-sum, --cumulative and "
+            "--first-within; drop it or use one of them"
+        )
+    groups = None
+    if by:
+        for label in by:
+            if label not in ds.coords or ds[label].dims != (dim,):
+                raise UsageError(
+                    f"--by {label!r} must be a label coord along {dim!r}; add it with "
+                    f"label-group --time (e.g. --time MAM,OND --time year). Coords: "
+                    f"{list(ds.coords)}"
+                )
+        parts = [ds[label].values.astype(str) for label in by]
+        keys = np.array(["|".join(p) if all(p) else "" for p in zip(*parts, strict=True)])
+        # A group at either end of the input may be cut short: it is left out, never guessed.
+        edges = sorted({keys[0], keys[-1]} - {""})
+        if edges:
+            keys = np.where(np.isin(keys, edges), "", keys)
+            print(
+                f"indicator: group(s) {', '.join(edges)} touch the start or end of the input "
+                "and may be cut short, so they are NaN; extend the input past them to keep them.",
+                file=sys.stderr,
+            )
+        groups = xr.DataArray(keys, dims=dim)
+    if grouped and min_coverage < 1:
+        print(
+            f"indicator: groups with at least {min_coverage:g} of their dates valid are kept; "
+            "their sums skip missing dates and are estimates.",
+            file=sys.stderr,
+        )
+    mask = evaluate_spec(ds, spec, dim, variable, step_days, groups, min_coverage)
     # A rule on static fields alone gives a mask with no time axis to reduce along.
     if dim not in mask.dims and (detect or cumulative or first_days):
         raise UsageError(
@@ -697,6 +843,7 @@ def indicator(
         detect=detect,
         probability=bool(probability),
         first_within=None if first_days is None else _steps(first_days, step_days),
+        groups=groups,
     )
     if scalar_axis and dim in out.dims:
         out = out.squeeze(dim)  # back to a scalar coord, as in the input

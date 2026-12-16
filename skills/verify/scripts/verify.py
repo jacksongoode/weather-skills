@@ -452,6 +452,8 @@ def _at_valid_times(da, fc, role):
         raise UsageError(
             f"forecast has a step axis but no init time; cannot match {role} dates to leads."
         )
+    if not da.get_index("time").is_unique:
+        raise UsageError(f"{role} has repeated dates; keep one value per date first.")
     init, lead = fc["time"].values, fc["step"].values
     if init.dtype == object:
         # cftime dates (noleap, 360_day) add Python timedeltas, not timedelta64.
@@ -545,6 +547,12 @@ def _to_units(da, units, role):
     help="0/1 mask (repeatable): only samples where every mask is 1 are kept.",
 )
 @weather_skill.argument(
+    "--filter-any",
+    type=Dataset("any"),
+    action="append",
+    help="0/1 mask (repeatable): only samples where at least one of these masks is 1 are kept.",
+)
+@weather_skill.argument(
     "--keep",
     action="append",
     help="Dim to keep (repeatable), e.g. step for one value per lead; every other dim is pooled.",
@@ -578,6 +586,7 @@ def verify(
     fc_edges,
     obs_edges,
     filter,
+    filter_any,
     keep,
     by,
     lat_weighted,
@@ -597,6 +606,7 @@ def verify(
         "--fc-edges": fc_edges,
         "--obs-edges": obs_edges,
         "--filter": filter,
+        "--filter-any": filter_any,
         "--margin": margin,
     }
     given = {flag for flag, value in flags.items() if value is not None}
@@ -653,7 +663,7 @@ def verify(
         for need in sorted(_METRICS[m].needs - have):
             what = "an ensemble forecast with at least 2 members" if need == "ensemble" else need
             raise UsageError(f"--metric {m} needs {what}.")
-    for flag in sorted(given - {"--forecast", "--obs", "--filter"}):
+    for flag in sorted(given - {"--forecast", "--obs", "--filter", "--filter-any"}):
         if flag == "--member-fraction" and dates:
             continue  # the share of members that need a date
         if not any(flag in _METRICS[m].needs | _METRICS[m].allows for m in metrics):
@@ -782,11 +792,15 @@ def verify(
             )
         e = eds[name].sortby("quantile")
         side.append((key, e.drop_vars("quantile").rename(quantile="category_edge"), role))
-    for i, mds in enumerate(filter or ()):
-        m = mds[auto_variable(mds) or next(iter(mds.data_vars))]
-        if "number" in m.dims:
-            raise UsageError(f"--filter #{i + 1} has a number dim; a mask applies to every member.")
-        side.append((f"filter{i}", m, f"--filter #{i + 1}"))
+    for flag, masks in (("--filter", filter), ("--filter-any", filter_any)):
+        for i, mds in enumerate(masks or ()):
+            m = mds[auto_variable(mds) or next(iter(mds.data_vars))]
+            if "number" in m.dims:
+                raise UsageError(
+                    f"{flag} #{i + 1} has a number dim; a mask applies to every member."
+                )
+            key = "filter" if flag == "--filter" else "filter_any"
+            side.append((f"{key}{i}", m, f"{flag} #{i + 1}"))
     extras = {}
     for key, da, role in side:
         da = _at_valid_times(da, fc, role)
@@ -828,11 +842,16 @@ def verify(
     if dates and members:
         # Members with no date are skipped, while enough members have one.
         valid = (fc.notnull().mean("number") >= (member_fraction or 0.5)) & truth.notnull()
+    hit = None  # --filter-any: at least one of those masks is 1
     for key, e in extras.items():
-        if key.startswith("filter"):
+        if key.startswith("filter_any"):
+            hit = e if hit is None else hit | e
+        elif key.startswith("filter"):
             valid = valid & e
         else:
             valid = valid & (e.notnull().all("category_edge") if "edges" in key else e.notnull())
+    if hit is not None:
+        valid = valid & hit
 
     # On dates, the median member date: members often split between an early and a late date,
     # and the mean of the two lands on a date neither group forecast.
@@ -867,7 +886,9 @@ def verify(
         valid = valid & (field.notnull().all(extra) if extra else field.notnull())
     fields["n_valid"] = xr.ones_like(valid, dtype=float)
     if int(valid.sum()) == 0:
-        raise DataError("no sample has both a forecast and an observation (after any --filter).")
+        raise DataError(
+            "no sample has both a forecast and an observation (after any --filter or --filter-any)."
+        )
 
     # Group: pool every sample in each group, skipping filtered or missing ones. Sums are
     # taken over every dim not kept, then per --by label, and divided once, so a group's mean
@@ -921,6 +942,7 @@ def verify(
         "bins": list(bins) if bins else None,
         "edges": fc_edges is not None,
         "filters": len(filter or ()),
+        "filters_any": len(filter_any or ()),
         "keep": list(keep or ()),
         "by": list(by or ()),
         "lat_weighted": bool(lat_weighted),

@@ -17,7 +17,7 @@ Scores a forecast against obs. Name the metrics; every sample is pooled into one
 
 ```bash
 uv run ${CLAUDE_SKILL_DIR}/scripts/verify.py --forecast FC.zarr --obs OBS.zarr --metric NAME [--metric NAME ...] \
-  [--keep DIM ...] [--by LABEL ...] [--lat-weighted] [--threshold T] [--filter MASK.zarr ...] [inputs below] -o METRICS.zarr
+  [--keep DIM ...] [--by LABEL ...] [--lat-weighted] [--threshold T] [--filter MASK.zarr ...] [--filter-any MASK.zarr ...] [inputs below] -o METRICS.zarr
 ```
 
 ### Grouping
@@ -63,6 +63,7 @@ Each metric needs these inputs:
 - `--bins E1 E2 ...` — category edges for `heidke`; category k holds values from edge k−1 up to edge k. A value on an edge is in the upper category, here, in `rps` and for `--threshold`.
 - `--fc-edges`, `--obs-edges` — for `rps`/`rpss` on an ensemble: category edges with a `quantile` dim (`summarize-dim --method quantile -q 0.333 -q 0.667`), one from the forecast's own climate, one from the obs.
 - `--filter MASK.zarr` — repeatable 0/1 mask (an `indicator` output): only samples where every mask is 1 are scored. A mask on `time` follows the forecast leads like the obs; a mask with no time axis (land, a region) holds for every date and lead. Missing mask values leave the sample out. To apply the same mask outside `verify` (plots, quantiles, climatologies), use `mask --true-in`.
+- `--filter-any MASK.zarr` — repeatable 0/1 mask, paired like `--filter`: only samples where at least one `--filter-any` mask is 1 are scored (and every `--filter` mask). Use it for two-sided event scores: days the obs or the forecast had the event.
 - `--output`, `-o` — output Zarr.
 
 ### Output
@@ -72,7 +73,7 @@ Each metric needs these inputs:
 
 ### Notes
 - A zero denominator (no observed event in a group for `bss`, `pod`) gives NaN.
-- Partial windows (`aggregation_coverage` < 1 on either input) are not scored. Inputs whose `aggregation_period` differs (daily obs against 3-day forecast means) exit 2: aggregate both onto the same windows first.
+- Partial windows (`aggregation_coverage` < 1 on either input) are not scored; `--filter` and `--filter-any` masks are read by value only. Inputs whose `aggregation_period` differs (daily obs against 3-day forecast means) exit 2: aggregate both onto the same windows first.
 - Leads are scored directly: a forecast with init `time` and `step` pairs with the obs at init + step, so the samples are on `(time, step, …)`; keep `step` for per-lead scores. Label both on the same bins (forecast: `aggregate-temporal --time-dim step`; obs: `--period` with `--end-time`, which labels each window at its first day). Valid times outside the obs record stay NaN.
 - Grid spacing must match (exit 2 otherwise): coarsen the obs onto the forecast (`coarsen --reference-grid FC.zarr --method conservative`). Inputs keep only shared labels; no overlap exits 2.
 - Obs are converted to the forecast's units; a total against a rate, or units on one side only, exits 2. Offset units (°C) are scored in kelvin; `--threshold` stays in the forecast's °C.
@@ -128,3 +129,37 @@ A date-valued variable is scored in days: the error metrics (`mae`, `bias`, `rms
 
 ### Event filters
 Score only dates an obs condition holds, e.g. 30-day rain totals during droughts: run `indicator` on the obs as daily totals in mm (`--rule "precip sum 30d < 50mm"`) for the mask, put both inputs on 30-day totals (`aggregate-temporal --period '30 day'`, then `convert-to-totals`), then `--metric mae --filter drought.zarr`. Several `--filter` masks must all hold. For locally extreme days, take the q90 from `climatology --quantiles 0.9`, `difference` the obs minus it, and mask with `indicator --rule "precip >= 0mm/day"` (the threshold in the difference's units).
+
+### Event windows across the init
+An event window can start before the init: `prepend-obs --days N-1` puts the observed days before each init in front of the forecast as negative leads, then `aggregate-temporal --time-dim step --window 'N day' --align left|right|center` rolls the same N-day window on the forecast and (on `time`) on the obs. A window is scored at the lead its label sits on: a left-aligned window at lead −10 is 10 observed days plus 6 forecast days of a 16-day event, and a right-aligned N-day window at lead L holds N − 1 − L observed days, so only leads N − 1 and later are forecast alone. `--keep step` scores each lead, negative ones included. For every day as an init, `densify` the forecast first.
+
+| Score | Mask (on the obs, daily) | Window on both inputs | verify |
+|---|---|---|---|
+| Rain on big-rain days | `indicator "precip > 15mm/day"` | 5 days, `--align center` | `--metric smape --filter` |
+| Rain during dry spells | `indicator "precip <= 1.5mm/day"` on the obs' 5-day windows | 5 days, `--align right` | `--metric fcst --filter` |
+| Rain on dry-spell days, two-sided (days either side had a spell) | the obs mask, and the same rule on the forecast's 5-day windows (`--time-dim step`; ensemble mean, or `--probability` then `>= 0.5`) | 5 days, `--align right` | `--metric fcst --filter-any OBS_MASK --filter-any FC_MASK` |
+| Early-season accumulation | `label-group --time year` (or seasons) on daily totals, then `indicator "precip running-sum >= 100mm" --first-within 1d --by year` | 30 days, `--align right` | `--metric mae --filter` |
+| Event hits, misses and false alarms | none: the obs mask is the obs, and the same rule on the forecast's windows (`--time-dim step`) is the forecast | the event's window, as above | `--metric pod --metric far --metric fcst --metric obs --threshold 1` (`fcst` and `obs` give each side's event rate) |
+| Rain days, ±2-day margin | none: obs `indicator "precip > 3mm/day"` is the obs; the forecast's `indicator "precip > 3mm/day" --time-dim step`, rolled with `--window '5 day' --align center --method max`, is the forecast | — | `--metric pod --threshold 1` (for `far`, roll the obs instead) |
+
+Rain during in-season dry spells (sheerwater's `in_season_dry_spell`), on daily obs totals in mm labelled `label-group --time MAM,OND --time year` (one label per rainy season): three `--filter` masks.
+1. Season days: `indicator --by month_group --by year --rule "precip running-share >= 0.1 and precip running-share <= 0.4 and precip group-sum >= 150mm"`.
+2. Pre-season (`PRE`): `aggregate-temporal --window '45 day' --align left --method max` on step 1.
+3. Rain inside the pre-season: `edit-coords --rename indicator=pre_season` on `PRE`, `merge` it with the obs, then `indicator --rule "pre_season >= 1 and precip > 4mm"`.
+4. The 45 days after such rain (`FIRST`): `aggregate-temporal --window '45 day' --align right --method max` on step 3.
+5. Drying spell (`DRY`): `indicator "precip < 1.5mm/day"` on the obs' 10-day right-aligned windows.
+6. `verify --metric fcst --filter PRE --filter FIRST --filter DRY` on 10-day right-aligned windows (forecast: `prepend-obs --days 9` first).
+
+Both recipes below need the obs to run past the end of every season scored: a season cut short at the end of the obs is NaN (a season still under way is not scored).
+
+Onset in seasons that only some cells have (two rainy seasons in one area, one in another): label the same seasons everywhere, then mask out the cells a season does not reach.
+1. Onset per season (`ONSET_S`): on the obs' 3-day right-aligned windows, `label-group --time S --time year` for one season `S`, then `indicator --rule "precip >= 6.667mm/day" --first-within 1d --by month_group --by year`. Days outside `S` stay NaN.
+2. Cells with season `S` (`CELLS_S`), either:
+   - from a boundary: any `indicator` output with no time axis (`precip >= 0mm` on a climatology), then `clip-region --geojson AREA --keep-outside`; or
+   - from the climate: `label-group --time MAM,JAS,OND --time year` on a long record of daily totals, `summarize-dim --by month_group --by year --method sum`, then `--dim year --method mean`, `select --dim month_group --value JAS`, and `indicator "precip < 100mm"` (a dry gap before OND marks OND as its own season).
+3. One season: `verify --forecast FC_3D --obs OBS_3D --metric pod --threshold 6.667 --keep step --filter ONSET_S --filter CELLS_S`, with `FC_3D` from `prepend-obs --days 2` and the same 3-day right-aligned windows: the share of observed onsets the forecast caught, by lead (only onset days are scored, so no false alarms). For how many days early or late the forecast onset is, score the onset dates instead (Event dates), one season at a time. A mask without a time axis holds for every date and lead.
+4. All seasons in one score: `clip-region --geojson AREA --keep-outside` on each `ONSET_S`, then `--filter-any` each clipped mask; NaN counts as no.
+
+Forecast windows match the obs: `prepend-obs --days 2`, then `aggregate-temporal --time-dim step --window '3 day' --align right`.
+
+For seasons as a share of their own rain, use `running-share` (`>= 0.15`) in place of `running-sum`; `group-sum >= 150mm` in the same rule leaves out dry seasons. `indicator --min-coverage` keeps seasons with a few missing days, their sums estimated.
