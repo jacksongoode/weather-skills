@@ -538,8 +538,10 @@ def test_long_human_lineage_prints_summary(tmp_path, provenance, capsys):
     assert "Summary of deep.zarr" in captured
     assert "(2,047 recorded steps, 11 distinct)" in captured
     assert "Data sources (1 distinct fetches):" in captured
-    assert "  dynamical-fetch (1x):" in captured
-    assert "1. difference (v0.0.2 @222222222222)" in captured
+    assert "  dynamical-fetch, 1 fetch\n" in captured
+    assert "Final step:\n  1. difference (v0.0.2 @222222222222)" in captured
+    assert "Inputs of the final step, each with the step that made it:" in captured
+    assert captured.count("  r9.zarr: difference (v0.0.2) round=8") == 2
     assert "args: round=9" in captured
     assert "input branch" not in captured
     assert "Warnings" not in captured
@@ -577,3 +579,36 @@ def test_summary_shortens_long_args_and_warns(tmp_path, provenance, capsys):
     assert "(5,002 chars)" in captured
     assert "1 step(s) ran from a working tree with uncommitted changes." in captured
     assert "1 step(s) recorded no commit." not in captured
+    assert "Inputs of the final step" not in captured
+
+
+def test_summary_lists_differing_fetch_args(tmp_path, provenance, capsys):
+    dates = [f"2020-01-{d:02d}" for d in range(1, 31)]
+    fetches = [
+        {**_fetch("dynamical-fetch"), "args": {"dataset": name, "time": dates[:n], "lead": None}}
+        for n, name in enumerate(["gfs", "gefs", "ifs", "aifs", "icon"], start=10)
+    ]
+    history = [
+        {
+            "skill": "concat",
+            "version": "0.0.1",
+            "args": {"pad": "x" * 30_000},
+            "input": [
+                {"basename": f"f{n}.zarr", "hash": "h", "history": [f]}
+                for n, f in enumerate(fetches)
+            ],
+        }
+    ]
+    out = _stamp_history(tmp_path / "many.zarr", history)
+
+    run_skill(provenance, "-i", str(out))
+
+    captured = capsys.readouterr().out
+    assert "  dynamical-fetch, 5 fetches\n" in captured
+    assert "    dataset: 5 values, first 'aifs', last 'ifs'" in captured
+    assert (
+        "    time: 5 values, first ['2020-01-01', ..., '2020-01-10'] (10 items), last ['2020-01-01', ..., '2020-01-14'] (14 items)\n"
+        in captured
+    )
+    assert "lead" not in captured
+    assert "recorded no commit" not in captured

@@ -180,6 +180,13 @@ def _short(text: str, limit: int | None) -> str:
     return f"{text[:limit]}... ({len(text):,} chars)"
 
 
+def _value(value) -> str:
+    """An arg value cut to ``SUMMARY_ARG_CHARS``; a long list shows its ends and length."""
+    if isinstance(value, list) and len(value) > 2 and len(repr(value)) > SUMMARY_ARG_CHARS:
+        return f"[{value[0]!r}, ..., {value[-1]!r}] ({len(value)} items)"
+    return _short(repr(value), SUMMARY_ARG_CHARS)
+
+
 def _print_step(n: int, step: dict, indent: str, limit: int | None = None) -> None:
     if not isinstance(step, dict):
         print(f"{indent}{n}. (malformed entry: not an object)")
@@ -288,36 +295,57 @@ def _render_summary(data: dict) -> None:
     print()
     sources = [s for s in steps if s.get("input") is None]
     print(f"Data sources ({len(sources)} distinct fetches):")
-    # One line per fetch skill: an arg every fetch shares prints once; one that
-    # differs prints its count and its lowest and highest value.
+    # One block per fetch skill: an arg every fetch shares prints once; one that
+    # differs prints its values, or its count, first and last when there are many.
     by_skill = {}
     for step in sources:
         args = step.get("args") if isinstance(step.get("args"), dict) else {}
         by_skill.setdefault(step.get("skill", "?"), []).append(args)
     for skill, arg_sets in by_skill.items():
-        shown = []
+        print(f"  {skill}, {len(arg_sets)} fetch{'es' if len(arg_sets) > 1 else ''}")
         for key in sorted({k for args in arg_sets for k in args}):
-            values = sorted({repr(args.get(key)) for args in arg_sets} - {"None"})
+            seen = {repr(a[key]): a[key] for a in arg_sets if a.get(key) is not None}
+            # Lists sort by length first, so their text order cannot put 14 items before 10.
+            order = sorted(
+                seen, key=lambda r: (len(seen[r]) if isinstance(seen[r], list) else 0, r)
+            )
+            values = [seen[r] for r in order]
+            if not values:
+                continue
             if len(values) == 1:
-                shown.append(f"{key}={_short(values[0], SUMMARY_ARG_CHARS)}")
-            elif values:
-                low, high = (
-                    _short(values[0], SUMMARY_ARG_CHARS),
-                    _short(values[-1], SUMMARY_ARG_CHARS),
+                print(f"    {key}={_value(values[0])}")
+            elif len(values) <= 3:
+                print(f"    {key}: " + ", ".join(_value(v) for v in values))
+            else:
+                print(
+                    f"    {key}: {len(values)} values, "
+                    f"first {_value(values[0])}, last {_value(values[-1])}"
                 )
-                shown.append(f"{key}: {len(values)} values, {low} .. {high}")
-        print(f"  {skill} ({len(arg_sets)}x): " + (", ".join(shown) or "(no args)"))
     for label, chain in chains.items():
         last = chain[-SUMMARY_LAST_STEPS:]
         print()
-        print(
-            f"Last {len(last)} of {len(chain)} steps"
-            + (f" (branch {label}):" if len(chains) > 1 else ":")
-        )
+        title = "Final step" if len(chain) == 1 else f"Last {len(last)} of {len(chain)} steps"
+        print(title + (f" (branch {label}):" if len(chains) > 1 else ":"))
         for n, step in enumerate(last, start=len(chain) - len(last) + 1):
             _print_step(n, step, "  ", SUMMARY_ARG_CHARS)
+        branches = _parent_histories(chain[-1]) if isinstance(chain[-1], dict) else []
+        if len(branches) < 2:
+            continue
+        print()
+        print("Inputs of the final step, each with the step that made it:")
+        for basename, history in branches:
+            maker = history[-1] if history else None
+            if not isinstance(maker, dict):
+                print(f"  {basename}: (no recorded history)")
+                continue
+            args = maker.get("args") if isinstance(maker.get("args"), dict) else {}
+            shown = ", ".join(f"{k}={_value(v)}" for k, v in sorted(args.items()) if v is not None)
+            made_by = f"{maker.get('skill', '?')} (v{maker.get('version', '?')})"
+            print(f"  {basename}: {made_by} " + _short(shown or "(no args)", 2 * SUMMARY_ARG_CHARS))
     dirty = sum(1 for s in steps if s.get("dirty") is True)
     unpinned = sum(1 for s in steps if not s.get("commit"))
+    # A file where no step recorded a commit says nothing useful per step.
+    unpinned = unpinned if unpinned < len(steps) else 0
     if dirty or unpinned:
         print()
         print("Warnings:")
