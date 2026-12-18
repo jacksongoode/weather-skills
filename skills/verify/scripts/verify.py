@@ -460,6 +460,12 @@ _METRICS = {
         **_EDGES,
     ),
 }
+# The old event classification metric; csi is its pooled replacement.
+_METRIC_ALIASES = {"hits": "csi"}
+
+
+def _metric_name(value):
+    return _METRIC_ALIASES.get(value, value)
 
 
 def _at_valid_times(da, fc, role):
@@ -525,6 +531,7 @@ def _to_units(da, units, role):
 @weather_skill.argument(
     "--metric",
     action="append",
+    type=_metric_name,
     choices=list(_METRICS),
     required=True,
     help="Metric (repeatable); all go into one output Zarr.",

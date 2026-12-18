@@ -84,6 +84,15 @@ def test_flags_must_match_metrics(tmp_path, verify_fn):
     _expect_exit(_verify, *run)  # no --metric
 
 
+def test_hits_is_a_legacy_alias_for_csi(tmp_path, verify_fn):
+    fc, obs = _random_pair(3, n_time=10)
+    hits = _score(tmp_path, verify_fn, fc, obs, "hits", extra=("--threshold", "4"), keep=())
+    value = float(hits["csi"])
+    assert "hits" not in hits
+    csi = _score(tmp_path, verify_fn, fc, obs, "csi", extra=("--threshold", "4"), keep=())
+    assert float(csi["csi"]) == pytest.approx(value)
+
+
 def test_single_init_scores_each_lead_against_its_valid_date(tmp_path, verify_fn):
     """Step s of a 2026-01-01 init pairs with obs on 2026-01-01 + s, no step-to-time first."""
     fc = make_forecast(n_step=2, fill=5.0, name="precip")
