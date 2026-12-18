@@ -107,6 +107,14 @@ def _contingency(p, fc_event, obs_event):
     return np.minimum(1 - fc, 1 - p.get("obs_soft", obs))
 
 
+def _fss_error(p):
+    return (p["fc_fraction"] - p["obs_fraction"]) ** 2
+
+
+def _fss_reference(p):
+    return p["fc_fraction"] ** 2 + p["obs_fraction"] ** 2
+
+
 def _obs_event(p):
     return p["obs_event"]
 
@@ -209,6 +217,8 @@ _STATISTICS = {
     "false_negatives": partial(_contingency, fc_event=False, obs_event=1),
     "true_negatives": partial(_contingency, fc_event=False, obs_event=0),
     "obs_event": _obs_event,
+    "fss_error": _fss_error,
+    "fss_reference": _fss_reference,
     "brier": _brier,
     "crps": partial(_crps, fair=False),
     "crps_fair": partial(_crps, fair=True),
@@ -283,6 +293,10 @@ def _ets(g):
     a, b, c, d = (g[s] for s in _CONTINGENCY)
     random_hits = (a + b) * (a + c) / (a + b + c + d)
     return (a - random_hits) / (a + b + c - random_hits)
+
+
+def _fss(g):
+    return 1 - g["fss_error"] / g["fss_reference"]
 
 
 def _heidke(g):
@@ -398,6 +412,13 @@ _METRICS = {
         **_EVENT,
     ),
     "ets": Metric(_CONTINGENCY, _ets, {"ets": "Equitable threat score"}, **_EVENT),
+    "fss": Metric(
+        ("fss_error", "fss_reference"),
+        _fss,
+        {"fss": "Fractions skill score"},
+        needs={"--threshold", "--neighborhood"},
+        allows={"--member-fraction"},
+    ),
     "heidke": Metric(
         ("n_correct", "n_fcst_bin", "n_obs_bin"),
         _heidke,
@@ -573,6 +594,11 @@ def _to_units(da, units, role):
     help="Event metrics on daily data: a forecast event within this many days of an observed "
     "one counts as a hit, not a miss and a false alarm.",
 )
+@weather_skill.argument(
+    "--neighborhood",
+    type=int,
+    help="fss: odd window width N; event fractions are taken over N x N grid cells.",
+)
 def verify(
     forecast,
     obs,
@@ -591,6 +617,7 @@ def verify(
     by,
     lat_weighted,
     margin=None,
+    neighborhood=None,
     **kwargs,
 ):
     """Verify a forecast against obs: per-sample statistics, pooled over groups, into metrics."""
@@ -608,6 +635,7 @@ def verify(
         "--filter": filter,
         "--filter-any": filter_any,
         "--margin": margin,
+        "--neighborhood": neighborhood,
     }
     given = {flag for flag, value in flags.items() if value is not None}
     if forecast is None or obs is None:
@@ -673,6 +701,8 @@ def verify(
         raise UsageError("--fc-edges and --obs-edges go together.")
     if margin is not None and margin < 0:
         raise UsageError(f"--margin must be 0 or more days; got {margin}")
+    if neighborhood is not None and (neighborhood < 1 or neighborhood % 2 == 0):
+        raise UsageError(f"--neighborhood must be an odd number of cells; got {neighborhood}")
     if member_fraction is not None:
         if not 0 < member_fraction <= 1:
             raise UsageError(f"--member-fraction must be in (0, 1]; got {member_fraction}")
@@ -877,6 +907,19 @@ def verify(
             window = {axis: 2 * margin + 1}
             paired["fc_soft"] = fc_soft.rolling(window, center=True, min_periods=1).max()
             paired["obs_soft"] = (paired["obs_soft"] >= cutoff).astype(float)
+        if neighborhood is not None:
+            # Share of event cells in the N x N window around each cell (Roberts and Lean 2008).
+            # Missing cells are left out of the share; the window shrinks at the domain edge.
+            grid = [d for d in ("latitude", "lat", "longitude", "lon") if d in fc.dims]
+            if len(grid) != 2:
+                raise UsageError("fss needs gridded inputs with latitude and longitude dims.")
+            window = dict.fromkeys(grid, neighborhood)
+            for key, event, value in (
+                ("fc_fraction", paired["fc_event"], mean),
+                ("obs_fraction", paired["obs_event"], truth),
+            ):
+                event = event.astype(float).where(value.notnull())
+                paired[key] = event.rolling(window, center=True, min_periods=1).mean()
     fields = {c: _STATISTICS[c](paired) for c in statistics}
 
     # One sample set for every statistic: a NaN in any statistic drops that sample from all,
@@ -947,6 +990,7 @@ def verify(
         "by": list(by or ()),
         "lat_weighted": bool(lat_weighted),
         "margin_days": margin,
+        "neighborhood_cells": neighborhood,
     }
     unit_of = {"units": units, "units^2": units**2 if units is not None else None, None: None}
     out = xr.Dataset()

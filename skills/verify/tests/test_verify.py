@@ -428,6 +428,49 @@ def test_contingency_metrics(tmp_path, verify_fn):
         assert ds[metric].attrs["units"] == "1"
 
 
+def test_fss_from_neighborhood_fractions(tmp_path, verify_fn):
+    lats, lons = (1.0, 2.0, 3.0, 4.0, 5.0), (10.0, 11.0, 12.0, 13.0)
+    fc, obs = _random_pair(9, n_time=4, lats=lats, lons=lons)
+    obs["precip"][0, 2, 1] = np.nan  # a missing cell is left out of its neighbours' fractions
+    ds = _score(
+        tmp_path, verify_fn, fc, obs, "fss", extra=("--threshold", "4", "--neighborhood", "3"),
+        keep=(),
+    )  # fmt: skip
+
+    def fractions(x):
+        event = np.where(np.isnan(x), np.nan, x >= 4)
+        out = np.empty_like(event)
+        for i in range(x.shape[1]):
+            for j in range(x.shape[2]):
+                out[:, i, j] = np.nanmean(
+                    event[:, max(i - 1, 0) : i + 2, max(j - 1, 0) : j + 2], (1, 2)
+                )
+        return out
+
+    pf, po = fractions(fc["precip"].values), fractions(obs["precip"].values)
+    scored = ~np.isnan(obs["precip"].values)
+    pf, po = pf[scored], po[scored]
+    expected = 1 - ((pf - po) ** 2).mean() / (pf**2 + po**2).mean()
+    assert float(ds["fss"]) == pytest.approx(expected, rel=1e-5)
+    assert int(ds["n_valid"]) == scored.sum()
+
+    perfect = _score(
+        tmp_path, verify_fn, obs, obs, "fss", extra=("--threshold", "4", "--neighborhood", "1"),
+        keep=(),
+    )  # fmt: skip
+    assert float(perfect["fss"]) == 1
+    _expect_exit(
+        _score,
+        tmp_path,
+        verify_fn,
+        fc,
+        obs,
+        "fss",
+        extra=("--threshold", "4", "--neighborhood", "2"),
+    )
+    _expect_exit(_score, tmp_path, verify_fn, fc, obs, "fss", extra=("--threshold", "4"))
+
+
 def test_brier_skill_score_vs_base_rate(tmp_path, verify_fn):
     fc, obs = _random_pair(5)
     ds = _score(tmp_path, verify_fn, fc, obs, "bss", extra=("--threshold", "4"), keep=())

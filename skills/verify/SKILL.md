@@ -1,6 +1,6 @@
 ---
 name: verify
-description: "Verify any dataset against a reference (a forecast against observations, or one product against another) for every lead, optionally only on dates or cells a mask selects, pooled into one score, or kept per lead, cell, region or season, with metrics such as RMSE, correlation, ACC, POD, FAR, CSI, balanced error rate, ETS, Heidke, BSS, RPSS, spread/skill, reliability and ROC, event hits within a time margin, and errors of event dates in days. Use for forecast skill scores, skill maps, per-region or per-season scores, event verification, and event-date verification."
+description: "Verify any dataset against a reference (a forecast against observations, or one product against another) for every lead, optionally only on dates or cells a mask selects, pooled into one score, or kept per lead, cell, region or season, with metrics such as RMSE, correlation, ACC, POD, FAR, CSI, balanced error rate, ETS, fractions skill score, Heidke, BSS, RPSS, spread/skill, reliability and ROC, event hits within a time margin, and errors of event dates in days. Use for forecast skill scores, skill maps, per-region or per-season scores, event verification, and event-date verification."
 license: MIT
 compatibility: Requires Python 3.12 and uv.
 allowed-tools: Bash(uv run ${CLAUDE_SKILL_DIR}/scripts/verify.py *)
@@ -17,7 +17,7 @@ Scores a forecast against obs. Name the metrics; every sample is pooled into one
 
 ```bash
 uv run ${CLAUDE_SKILL_DIR}/scripts/verify.py --forecast FC.zarr --obs OBS.zarr --metric NAME [--metric NAME ...] \
-  [--keep DIM ...] [--by LABEL ...] [--lat-weighted] [--threshold T] [--filter MASK.zarr ...] [--filter-any MASK.zarr ...] [inputs below] -o METRICS.zarr
+  [--keep DIM ...] [--by LABEL ...] [--lat-weighted] [--threshold T] [--neighborhood N] [--filter MASK.zarr ...] [--filter-any MASK.zarr ...] [inputs below] -o METRICS.zarr
 ```
 
 ### Grouping
@@ -44,6 +44,7 @@ Each metric needs these inputs:
 | `acc` | `--clim` |
 | `pod`, `far`, `pofd`, `csi`, `balanced_error_rate`, `frequency_bias`, `ets` | `--threshold` (optional `--member-fraction`, `--margin`) |
 | `brier`, `bss`, `reliability`, `roc` | `--threshold` (optional `--probability`) |
+| `fss` | `--threshold` and `--neighborhood` (optional `--member-fraction`); gridded inputs |
 | `heidke` | `--bins` |
 | `spread` | ensemble, ≥ 2 members |
 | `rps`, `rpss` | quintile forecast (pbc-fetch), or ensemble + `--fc-edges` / `--obs-edges` |
@@ -58,6 +59,7 @@ Each metric needs these inputs:
 - `--threshold` — event cutoff, a plain number in the forecast's units: an event is a value ≥ it (`10` on `mm day-1` data means 10 mm per day). Convert other cutoffs yourself first: 50 mm in 3 days on 3-day mean rates is `16.67`. Required by event metrics, refused otherwise.
 - `--member-fraction F` — contingency on an ensemble: forecast event when ≥ F of the members reach the threshold. Default: the ensemble mean reaches it. On dates: the share of members that must have a date (default 0.5).
 - `--margin DAYS` — contingency on daily data: a forecast event within `DAYS` days of an observed one counts as a hit (see Time margin). Default: the same day only.
+- `--neighborhood N` — for `fss`: odd window width in grid cells; each cell's event fraction is the share of event cells in the N × N window around it. `1` scores the cells alone.
 - `--probability` — the forecast is already the event probability (0–1, no members), e.g. `indicator --probability`. The obs must then be a 0/1 event indicator (`indicator` on the obs) with `--threshold 1`; obs in mm are refused. Default: the share of members ≥ threshold (0 or 1 without members).
 - `--clim CLIM.zarr` — climatology on obs dates (`clim-fetch`, `climatology`), for `acc`.
 - `--bins E1 E2 ...` — category edges for `heidke`; category k holds values from edge k−1 up to edge k. A value on an edge is in the upper category, here, in `rps` and for `--threshold`.
@@ -81,6 +83,7 @@ Each metric needs these inputs:
 - Events on the ensemble mean undercount extremes: averaging members smooths peaks, so the mean rarely reaches a high threshold. For heavy-rain events use `--member-fraction` (e.g. 0.5) or the probabilistic metrics.
 - `far` is the false alarm ratio FP / (TP + FP); `pofd` is the false alarm rate FP / (FP + TN).
 - `csi` is TP / (TP + FP + FN). `balanced_error_rate` is the mean of the miss rate FN / (TP + FN) and `pofd`: 0 is perfect, 0.5 is no better than chance, whatever the event's base rate.
+- `fss` is 1 − mean (Pf − Po)² / mean (Pf² + Po²), with Pf and Po the forecast and obs event fractions in each cell's neighbourhood (Roberts and Lean 2008): 1 is perfect, 0 no skill. Missing cells are left out of a window's fraction, and windows shrink at the domain edge. The forecast event is the ensemble mean ≥ `--threshold`, or `--member-fraction` of the members. For FSS against scale, run once per `--neighborhood` and `concat` the outputs.
 - `spread` is √(mean ensemble variance / mean mse of the ensemble mean): 1 is ideal, below 1 under-dispersive, above 1 over-dispersive.
 - `pearson` pooled over space and season includes spatial and seasonal variance, so it is not an anomaly correlation; use `acc` with `--clim` for that, or score per cell (`--keep latitude --keep longitude`). `acc` is uncentred: anomalies from `--clim` are not re-centred on their group mean.
 - `smape` is |f − o| / (|f| + |o|), 0–1, without the factor 2. `mape` divides by the obs, so it explodes on dry days; prefer `mae` or `smape` for rainfall.
@@ -110,6 +113,7 @@ The metrics are computed from per-sample statistics, pooled by their mean over e
 | Reliability | `reliability_count`, `reliability_fcst`, `reliability_obs` on `probability_bin` (10 bins of 0.1) | `reliability` | `--threshold` |
 | ROC | `roc_hits`, `roc_false_alarms` on `probability_threshold` (0.1 … 1.0), with `obs_event` | `roc` | `--threshold` |
 | Ensemble | `crps`, `crps_fair`, `ensemble_variance` (with `mse` for `spread`) | `crps`, `crps_fair`, `spread` | members |
+| Fractions | `fss_error` (Pf − Po)², `fss_reference` Pf² + Po² | `fss` | `--threshold`, `--neighborhood` |
 | Categories | `n_correct`, `n_fcst_bin`, `n_obs_bin` (the last two on `category`) | `heidke` | `--bins` |
 | Ranked probability | `rps`, `rps_clim` | `rps`, `rpss` | quintile forecast, or members + `--fc-edges` / `--obs-edges` |
 
